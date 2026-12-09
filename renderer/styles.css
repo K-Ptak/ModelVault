@@ -706,3 +706,7 @@ body.wide-view .detail { display: none; }
 .o-num input.cell { width: 58px; }
 .o-name .nm, .o-name small { max-width: 170px; }
 .otable th, .otable td { padding-left: 6px; padding-right: 6px; }
+/* kreator: treść kroku przewija się, a przyciski Dalej/Wstecz zawsze zostają na dole */
+.onb-box { grid-template-rows: minmax(0, 1fr); }
+.onb-main, .onb-body { min-height: 0; }
+.onb-side { overflow-y: auto; }
