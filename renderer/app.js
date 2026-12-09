@@ -1,4 +1,4 @@
-import { Viewer, parseModel, renderThumbnail, computeStats, extract3mfThumbnail, setModelColor, slotGeomStats, PALETTE, VIEW_PRESETS } from './viewer.js';
+import { Viewer, parseModel, renderThumbnail, computeStats, extract3mfThumbnail, setModelColor, slotGeomStats, PALETTE, VIEW_PRESETS, sampleModel } from './viewer.js';
 import { gcodeColorInfo, hexDist } from './mc.js';
 import { T, LANG, LANGS, LOCALE, setLang } from './i18n.js';
 import { dayKey, parseDay, addDays, daysBetween, monthGrid, collectEvents, byDay, attentionCount, dueNotifications, pruneSent, isDay } from './calendar.js';
@@ -2465,7 +2465,14 @@ function openOnboarding() {
       <div class="row"><input type="color" id="oCol" value="${esc(S.appearance.modelColor)}"><div class="presets">${presets.map((x) => `<button class="preset ${x === S.appearance.modelColor ? 'on' : ''}" data-c="${x}" style="background:${x}"></button>`).join('')}</div></div>
       <label class="check"><input type="checkbox" id="oFilCol" ${S.appearance.useFilamentColor ? 'checked' : ''}> ${T('Pokazuj model w kolorze przypisanego filamentu')}</label>
       <div class="label">${T('Kąt kamery na miniaturach')}</div>
-      <div class="seg" id="oPre">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => `<button data-p="${k}" class="${S.thumbs.preset === k ? 'on' : ''}">${v}</button>`).join('')}</div>`;
+      <div class="seg" id="oPre">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => `<button data-p="${k}" class="${S.thumbs.preset === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+      <div class="label">${T('Podgląd')}</div>
+      <div class="look-prev">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => {
+        let url = '';
+        try { url = renderThumbnail(sampleModel(S.appearance.modelColor), 220, null, { dir: VIEW_PRESETS[k] }); } catch (e) { console.warn('preview', e); }
+        return `<button class="lp-card ${S.thumbs.preset === k ? 'on' : ''}" data-p="${k}" title="${esc(v)}">${url ? `<img src="${url}" alt="">` : ''}<span>${esc(v)}</span></button>`;
+      }).join('')}</div>
+      <p class="hint">${T('Tak będą wyglądać miniatury modeli w bibliotece. Kliknij podgląd, aby wybrać kąt kamery.')}</p>`;
     },
     extras: () => `<h2>${T('Automatyzacje (opcjonalnie)')}</h2>
       <div class="onb-opt"><label class="check"><input type="checkbox" id="oInbox" ${S.inbox.enabled ? 'checked' : ''}> <b>${T('Zbieraj nowe modele z folderu Pobrane')}</b></label>
@@ -2534,7 +2541,11 @@ function openOnboarding() {
       $('#oCol').onchange = (e) => setC(e.target.value);
       el.querySelectorAll('.preset').forEach((b) => b.onclick = () => setC(b.dataset.c));
       $('#oFilCol').onchange = (e) => { S.appearance.useFilamentColor = e.target.checked; };
-      el.querySelectorAll('#oPre [data-p]').forEach((b) => b.onclick = () => { S.thumbs.preset = b.dataset.p; draw(); });
+      el.querySelectorAll('#oPre [data-p], .look-prev [data-p]').forEach((b) => b.onclick = () => { S.thumbs.preset = b.dataset.p; draw(); });
+      $('#oCol').oninput = (e) => { // podgląd koloru na żywo podczas wybierania w próbniku
+        S.appearance.modelColor = e.target.value;
+        el.querySelectorAll('.look-prev img').forEach((img, i) => { try { img.src = renderThumbnail(sampleModel(e.target.value), 220, null, { dir: VIEW_PRESETS[['iso', 'front', 'side', 'top'][i]] }); } catch {} });
+      };
     },
     extras: () => {
       $('#oInbox').onchange = (e) => { S.inbox.enabled = e.target.checked; if (e.target.checked) S.inbox.enabledAt = Date.now(); };

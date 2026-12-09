@@ -394,6 +394,32 @@ function fitCamera(camera, holder, controls, spec = null) {
   return r;
 }
 
+// ---------- przykładowy model: logo ModelVault w 3D ----------
+/**
+ * Logo aplikacji jako wydruk: 9 warstw (krążków z zaokrąglonym brzegiem) układających się w sześciokąt –
+ * z przodu wygląda jak ikona, z góry jak koncentryczne pierścienie. Średnica 40 mm.
+ */
+export function sampleModel(hex = MODEL_COLOR) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(hex), roughness: 0.55, metalness: 0.05 });
+  const widths = [0.55, 0.67, 0.79, 0.91, 1, 0.91, 0.79, 0.67, 0.55]; // jak paski na ikonie
+  const D = 40, pitch = 4, h = 2.2;
+  widths.forEach((w, i) => {
+    const R = (D * w) / 2, r = h / 2;
+    const pts = [new THREE.Vector2(0, -r)];
+    for (let k = 0; k <= 12; k++) { const a = -Math.PI / 2 + (Math.PI * k) / 12; pts.push(new THREE.Vector2(R - r + Math.cos(a) * r, Math.sin(a) * r)); }
+    pts.push(new THREE.Vector2(0, r));
+    const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), mat);
+    m.position.y = (widths.length - 1 - i) * pitch + r;
+    g.add(m);
+  });
+  // cienki rdzeń łączący warstwy, żeby model był jedną bryłą (jak prawdziwy wydruk)
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(D * 0.14, D * 0.14, (widths.length - 1) * pitch + h, 48), mat);
+  core.position.y = ((widths.length - 1) * pitch + h) / 2;
+  g.add(core);
+  return { object: g, zUp: false, slots: [{ key: 's0', name: '', hex: null }] };
+}
+
 // ---------- miniatury (jeden współdzielony renderer) ----------
 let thumbR = null;
 export function renderThumbnail(parsed, size = 320, colors = null, viewSpec = null) {
