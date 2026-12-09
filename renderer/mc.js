@@ -74,7 +74,11 @@ function mul(a, b) { // najpierw a, potem b
  * Parsuje 3MF z informacją o kolorach.
  * Zwraca { slots:[{key, ext, name, hex, tris, area, vol, paintArea, zMin, zMax, positions}], slice, hasSlicerInfo } lub null.
  */
-export function parse3MFColors(buffer) {
+/**
+ * opts.byObject – każdy obiekt / część z pliku to osobny kolor (dla plików bez przypisanych filamentów,
+ * np. modele z MakerWorld zapisane bez projektu albo z jednym filamentem dla wszystkich obiektów).
+ */
+export function parse3MFColors(buffer, opts = {}) {
   let files;
   try { files = unzipSync(new Uint8Array(buffer)); } catch { return null; }
   const names = Object.keys(files);
@@ -97,7 +101,8 @@ export function parse3MFColors(buffer) {
     for (let i = 0; i < n; i++) colors.push(ec[i] || fc[i] || null);
   }
 
-  const bambuObj = new Map(), bambuPart = new Map(), objPlate = new Map();
+  const bambuObj = new Map(), bambuPart = new Map(), objPlate = new Map(), objName = new Map();
+  const metaName = (body) => { const m = body.match(/key="name"\s+value="([^"]*)"/); return m ? m[1] : null; };
   const ms = get('Metadata/model_settings.config');
   if (ms) {
     for (const pm of ms.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
@@ -114,9 +119,10 @@ export function parse3MFColors(buffer) {
       for (const p of body.matchAll(/<part\s+([^>]*)>([\s\S]*?)<\/part>/g)) {
         const pa = attrs(p[1]);
         const ex = p[2].match(/key="extruder"\s+value="(\d+)"/);
-        bambuPart.set(`${id}:${pa.id}`, { ext: ex ? +ex[1] : null, subtype: pa.subtype || 'normal_part' });
+        bambuPart.set(`${id}:${pa.id}`, { ext: ex ? +ex[1] : null, subtype: pa.subtype || 'normal_part', name: metaName(p[2]) });
       }
       const outer = body.replace(/<part[\s\S]*?<\/part>/g, '');
+      if (metaName(outer)) objName.set(id, metaName(outer));
       const ex = outer.match(/key="extruder"\s+value="(\d+)"/);
       if (ex) bambuObj.set(id, +ex[1]);
     }
@@ -132,10 +138,11 @@ export function parse3MFColors(buffer) {
         const ex = v[2].match(/key="extruder"\s+value="(\d+)"/);
         const vt = v[2].match(/key="volume_type"\s+value="([^"]+)"/);
         const mod = v[2].match(/key="modifier"\s+value="1"/);
-        vols.push({ first: +va.firstid, last: +va.lastid, ext: ex ? +ex[1] : null, part: (vt ? vt[1] === 'ModelPart' : !mod) });
+        vols.push({ first: +va.firstid, last: +va.lastid, ext: ex ? +ex[1] : null, part: (vt ? vt[1] === 'ModelPart' : !mod), name: metaName(v[2]) });
       }
       prusaVol.set(id, vols);
       const outer = body.replace(/<volume[\s\S]*?<\/volume>/g, '');
+      if (metaName(outer) && !objName.has(id)) objName.set(id, metaName(outer));
       const ex = outer.match(/key="extruder"\s+value="(\d+)"/);
       if (ex) prusaObj.set(id, +ex[1]);
     }
@@ -189,7 +196,7 @@ export function parse3MFColors(buffer) {
     for (const m of xml.matchAll(/<(?:\w+:)?object\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?object>/g)) {
       const a = attrs(m[1]);
       const body = m[2];
-      const obj = { id: a.id, path, pid: a.pid, pindex: a.pindex != null ? +a.pindex : null, type: a.type || 'model', mesh: null, components: [] };
+      const obj = { id: a.id, path, pid: a.pid, pindex: a.pindex != null ? +a.pindex : null, type: a.type || 'model', name: a.name || null, mesh: null, components: [] };
       if (/<(?:\w+:)?mesh\b/.test(body)) {
         const v = [];
         for (const vm of body.matchAll(/<(?:\w+:)?vertex\s([^>]*?)\/?>/g)) {
@@ -234,6 +241,7 @@ export function parse3MFColors(buffer) {
 
   let totalTris = 0;
   const MAX_TRIS = 4_000_000;
+  const partSeen = new Map(); // osobne obiekty / części z geometrią (do kolorowania „po obiektach”)
   const emit = (obj, M, ctx) => {
     const { v, t } = obj.mesh;
     const pvols = ctx.prusaVols;
@@ -250,7 +258,14 @@ export function parse3MFColors(buffer) {
       if (base == null) base = ctx.ext;
       if (base == null) base = 1;
       let key, init, paintState = decodePaint(tri.paint);
-      if (hasExtInfo || paintState) {
+      let partKey = ctx.part;
+      if (pvols) { const pv = pvols.find((x) => i >= x.first && i <= x.last); if (pv) partKey = `${ctx.part}:v${pv.first}`; }
+      if (!partSeen.has(partKey)) partSeen.set(partKey, { n: partSeen.size + 1, name: (pvols && pvols.find((x) => i >= x.first && i <= x.last)?.name) || ctx.partName || null });
+      if (opts.byObject && !paintState) {
+        const ps = partSeen.get(partKey);
+        key = 'o' + String(ps.n).padStart(3, '0');
+        init = { ext: null, order: ps.n, name: ps.name || T('Obiekt {0}', { 0: ps.n }), hex: null };
+      } else if (hasExtInfo || paintState) {
         const ext = paintState || base;
         key = 'e' + ext;
         init = { ext, name: `Filament ${ext}`, hex: (slice && slice.perExt.get(ext) && slice.perExt.get(ext).hex) || colors[ext - 1] || null };
@@ -294,6 +309,9 @@ export function parse3MFColors(buffer) {
       if (depth === 0) {
         const bp = bambuPart.get(`${ctx.topId}:${c.objectid}`);
         if (bp) { if (bp.ext != null) child.ext = bp.ext; if (bp.subtype !== 'normal_part') child.skip = true; }
+        child.part = `${ctx.part}/${c.objectid}`;
+        const co = objects.get(`${c.path}#${c.objectid}`);
+        child.partName = (bp && bp.name) || (co && co.name) || ctx.partName;
       }
       walk(`${c.path}#${c.objectid}`, mul(c.t, M), child, depth + 1);
     });
@@ -302,22 +320,23 @@ export function parse3MFColors(buffer) {
     const top = objects.get(`${rootPath}#${it.objectid}`);
     if (!top || top.type === 'support' || top.type === 'other') continue;
     const plate = objPlate.has(it.objectid) ? objPlate.get(it.objectid) - 1 : 0;
-    const ctx = { topId: it.objectid, plate, ext: bambuObj.get(it.objectid) ?? prusaObj.get(it.objectid) ?? null, prusaVols: prusaVol.get(it.objectid) || null };
+    const ctx = { topId: it.objectid, plate, ext: bambuObj.get(it.objectid) ?? prusaObj.get(it.objectid) ?? null, prusaVols: prusaVol.get(it.objectid) || null, part: `i${items.indexOf(it)}`, partName: objName.get(it.objectid) || top.name || null };
     walk(`${rootPath}#${it.objectid}`, parseT(it.transform), ctx, 0);
   }
   if (!totalTris) return null;
 
   // filamenty zużyte tylko w podporach / wieży (bez geometrii modelu)
-  if (slice) for (const [ext, info] of slice.perExt) {
+  if (slice && !opts.byObject) for (const [ext, info] of slice.perExt) {
     if (info.grams > 0 && !slots.has('e' + ext)) slots.set('e' + ext, { key: 'e' + ext, ext, name: T('Filament {0} (podpory/wieża)', { 0: ext }), hex: info.hex || colors[ext - 1] || null, tris: 0, area: 0, vol: 0, paintArea: 0, zMin: Infinity, zMax: -Infinity, pos: new Map() });
   }
-  const list = [...slots.values()].sort((a, b) => (a.ext ?? 999) - (b.ext ?? 999) || a.key.localeCompare(b.key));
+  const list = [...slots.values()].sort((a, b) => (a.ext ?? 999) - (b.ext ?? 999) || (a.order ?? 0) - (b.order ?? 0) || a.key.localeCompare(b.key));
   const usedPlates = [...new Set(list.flatMap((s) => [...s.pos.keys()]))].sort((a, b) => a - b);
   const chunks = [];
   list.forEach((s, i) => { for (const [pl, arr] of s.pos) chunks.push({ slot: i, plate: usedPlates.indexOf(pl), positions: new Float32Array(arr) }); });
   return {
     chunks,
     plateCount: objPlate.size ? usedPlates.length : 0,
+    objects: partSeen.size,
     plateIds: usedPlates.map((x) => x + 1),
     slots: list.map((s) => ({ key: s.key, ext: s.ext, name: s.name, hex: s.hex, tris: s.tris, area: s.area, vol: Math.abs(s.vol), paintArea: s.paintArea, zMin: s.zMin, zMax: s.zMax })),
     slice: slice ? { minutes: slice.minutes, grams: slice.grams, plates: slice.plates, perSlotGrams: list.map((s) => (s.ext != null && slice.perExt.get(s.ext) ? slice.perExt.get(s.ext).grams : null)) } : null,

@@ -668,7 +668,7 @@ async function pump() {
       if (f.ext === 'gcode') url = gcodeThumb(buf);
       if (!url) {
         await new Promise((r) => setTimeout(r, 0));
-        const parsed = parseModel(f.ext, buf);
+        const parsed = parseModel(f.ext, buf, parseOpts(f));
         try { storeParsedAnalysis(f, parsed); } catch (e) { console.warn(e); }
         url = renderThumbnail(parsed, 320, slotColors(f, true), thumbSpecFor(f));
       }
@@ -689,7 +689,9 @@ async function pump() {
 // ---------- dane do wyceny (gramy / czas / filament / kolory) ----------
 function statsKey(f) { return `mv.stats3:${f.rel}:${f.mtime}:${f.size}`; }
 const slicerKey = (f) => `mv.slicer2:${f.rel}:${f.mtime}:${f.size}`;
-const colorsKey = (f) => `mv.colors2:${f.rel}:${f.mtime}:${f.size}`;
+const colorsKey = (f) => `mv.colors3:${f.rel}:${f.mtime}:${f.size}${metaOf(f.rel).splitObjects ? '|obj' : ''}`;
+/** Opcje parsowania pliku: „kolory po obiektach” włączone w panelu modelu. */
+const parseOpts = (f) => (metaOf(f.rel).splitObjects && f.ext === '3mf' ? { byObject: true } : {});
 
 function nearestFilament(hex) {
   if (!hex) return null;
@@ -827,7 +829,7 @@ function ensureAnalysis(f) {
         }
       } else if (needSt || needCol) {
         await new Promise((r) => setTimeout(r, 0));
-        const parsed = parseModel(f.ext, buf);
+        const parsed = parseModel(f.ext, buf, parseOpts(f));
         storeParsedAnalysis(f, parsed);
       }
       return true;
@@ -853,6 +855,7 @@ function storeParsedAnalysis(f, parsed) {
       perSlotGrams: info.slice ? info.slice.perSlotGrams : info.perSlotGrams || null,
       perSlotSource: info.slice ? '3MF (slicer)' : info.perSlotGrams ? 'G-code' : null,
       toolChanges: info.toolChanges ?? null,
+      objects: info.objects || null,
     });
   }
 }
@@ -1449,7 +1452,7 @@ function openMenuItems(rels, includeDefault = true) {
 
 // ---------- miniatury: widok ----------
 const thumbSpecFor = (f) => metaOf(f.rel).thumbView || { dir: VIEW_PRESETS[S.thumbs.preset] || VIEW_PRESETS.iso };
-const thumbKeyFor = (f) => `${thumbVer()}|${metaOf(f.rel).thumbView ? JSON.stringify(metaOf(f.rel).thumbView).slice(0, 80) : S.thumbs.preset}`;
+const thumbKeyFor = (f) => `${thumbVer()}|${metaOf(f.rel).thumbView ? JSON.stringify(metaOf(f.rel).thumbView).slice(0, 80) : S.thumbs.preset}${metaOf(f.rel).splitObjects ? '|obj' : ''}`;
 async function snapThumbFromView(rel) {
   const spec = viewer && viewer.getViewSpec ? viewer.getViewSpec() : null;
   if (!spec) return toast(T('Najpierw otwórz podgląd 3D'), true);
@@ -2769,6 +2772,15 @@ function renderDetail() {
 function urlFromText(t) { const m = String(t || '').match(/https?:\/\/[^\s<>"']+/i); return m ? m[0] : ''; }
 function perSlotFromSlicer(d) { return d.parts.every((p) => p.gramsSrc && p.gramsSrc !== 'szacunek' && p.gramsSrc !== 'ręcznie' && !String(p.gramsSrc).includes('|split')); }
 function srcTxt(x) { if (!x) return ''; if (x === 'ręcznie') return T('wpisane ręcznie'); if (x === 'szacunek') return T('szacunek z objętości'); if (x === 'mieszane') return T('mieszane źródła'); if (x.endsWith('|split')) return T('z pliku {0}, podział z geometrii', { 0: x.slice(0, -6) }); return T('z pliku {0}', { 0: x }); }
+/** „Każdy obiekt w innym kolorze” – dla plików 3MF z kilkoma obiektami/częściami. */
+function splitToggleHtml(f) {
+  if (f.ext !== '3mf') return '';
+  const on = !!metaOf(f.rel).splitObjects;
+  const col = ls.get(colorsKey(f), null);
+  const n = col && col.objects;
+  if (!on && !(n > 1)) return '';
+  return `<label class="check split-obj" title="${T('Plik nie ma przypisanych różnych filamentów do obiektów – zaznacz, jeśli każdy obiekt drukujesz w innym kolorze.')}"><input type="checkbox" id="pSplit" ${on ? 'checked' : ''}> ${T('Każdy obiekt w innym kolorze')}${n > 1 ? ` <small>${T('obiekty w pliku: {0}', { 0: n })}</small>` : ''}</label>`;
+}
 function pricingSectionHtml(f) {
   const d = printData(f);
   const has = d.grams != null;
@@ -2810,6 +2822,7 @@ function pricingSectionHtml(f) {
   return `<div class="label">${T('Wycena')} <button class="linkbtn" id="pSet">${T('ustawienia')}</button></div>
     <div class="pricebox">
       ${platesHtml}
+      ${splitToggleHtml(f)}
       ${slotsHtml}
       ${hint ? `<div class="phint ${est ? 'est' : ''}">${esc(hint)}${d.gramsSrc === 'szacunek' ? T(' — dla dokładnej wyceny potnij model w slicerze') : ''}</div>` : ''}
       ${batchHtml}
@@ -2830,6 +2843,17 @@ function bindPricingSection(f) {
   $('#pSet').onclick = () => openSettings('pricing');
   document.querySelectorAll('#detailBody .plate-row').forEach((row) => row.onclick = () => { const k = +row.dataset.plate; setPlateView(viewPlate === k ? null : k); });
   $('#pAdd').onclick = () => addToOrder([rel]);
+  const sp = $('#pSplit');
+  if (sp) sp.onchange = async () => {
+    const print = { ...(metaOf(rel).print || {}) }; delete print.slots; delete print.filamentId; // przypisania szpul zależą od podziału
+    await setMeta(rel, { splitObjects: sp.checked || null, print });
+    thumbs.delete(rel);
+    viewer.currentRel = null;
+    renderDetail();
+    await ensureAnalysis(f); renderDetail(); refreshCardFlags(rel);
+    if (st.special === 'order') renderOrder();
+    requestThumb(rel, true, true);
+  };
   const pc = $('#pCopies');
   if (pc) { pc.onchange = async () => { await setPrintMeta(rel, { copies: copiesOf(pc.value) > 1 ? copiesOf(pc.value) : null }); after(); if (viewer.currentRel === f.rel + f.mtime) applyBatchView(f); }; pc.onkeydown = (e) => { if (e.key === 'Enter') pc.dispatchEvent(new Event('change')); }; }
   document.querySelectorAll('#detailBody select[data-slot]').forEach((sel) => sel.onchange = async () => {
@@ -2893,7 +2917,7 @@ async function loadPreview(f) {
     const buf = await api.readFile(f.rel);
     if (token !== viewToken) return;
     await new Promise((r) => setTimeout(r, 16));
-    const parsed = parseModel(f.ext, buf);
+    const parsed = parseModel(f.ext, buf, parseOpts(f));
     if (token !== viewToken) return;
     const hadColors = ls.get(colorsKey(f), undefined) !== undefined && !!(ls.get(statsKey(f), null) || parsed.isGcode);
     try { storeParsedAnalysis(f, parsed); } catch (e) { console.warn(e); }

@@ -716,3 +716,5 @@ body.wide-view .detail { display: none; }
 .lp-card img { width: 100%; aspect-ratio: 1; object-fit: contain; background: radial-gradient(circle at 50% 40%, #2a2e36, #1a1c21 70%); border-radius: 7px; }
 .lp-card:hover { border-color: var(--line-2); }
 .lp-card.on { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.check.split-obj { margin: 4px 0 8px; font-size: 12.5px; }
+.check.split-obj small { color: var(--dim); margin-left: 6px; }

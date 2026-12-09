@@ -125,10 +125,10 @@ export function sanitizeObject(object) {
 }
 
 /** Zwraca { object, zUp, isGcode, slots:[{name, hex, ...}], info, warnings } */
-export function parseModel(ext, buffer) {
+export function parseModel(ext, buffer, opts = {}) {
   if (!buffer || buffer.byteLength === 0) throw fail('Plik jest pusty (0 bajtów).');
   let parsed;
-  try { parsed = parseRaw(ext, buffer); } catch (e) {
+  try { parsed = parseRaw(ext, buffer, opts); } catch (e) {
     if (e.userFacing) throw e;
     if (e instanceof RangeError && /allocation/i.test(e.message)) throw fail('Plik jest uszkodzony: deklaruje nierealnie dużo danych.');
     throw fail('Plik jest uszkodzony lub ma nieobsługiwaną strukturę ({0}).', { 0: e.message.replace(/^THREE\.\w+:\s*/, '').slice(0, 120) });
@@ -143,7 +143,7 @@ export function parseModel(ext, buffer) {
   return parsed;
 }
 
-function parseRaw(ext, buffer) {
+function parseRaw(ext, buffer, opts = {}) {
   switch (ext) {
     case 'stl': {
       const geo = new STLLoader().parse(checkStl(buffer));
@@ -166,12 +166,12 @@ function parseRaw(ext, buffer) {
     case '3mf': {
       const sig = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
       if (sig[0] !== 0x50 || sig[1] !== 0x4b) throw fail('To nie jest prawidłowy plik 3MF (archiwum ZIP) albo plik jest uszkodzony.');
-      const mc = parse3MFColors(buffer);
+      const mc = parse3MFColors(buffer, opts);
       if (mc) {
         const g = new THREE.Group();
         for (const ch of mc.chunks) { if (!ch.positions.length) continue; const m = meshPerSlot(ch.slot, ch.positions); m.userData.plate = ch.plate; g.add(m); }
         if (!g.children.length) throw fail('Plik nie zawiera żadnej geometrii.');
-        return { needPlates: true, object: g, zUp: true, slots: mc.slots, info: { slice: mc.slice }, platesFromFile: mc.plateCount > 1 ? mc.plateIds : null };
+        return { needPlates: true, object: g, zUp: true, slots: mc.slots, info: { slice: mc.slice, objects: mc.objects }, platesFromFile: mc.plateCount > 1 ? mc.plateIds : null };
       }
       let obj;
       try { obj = new ThreeMFLoader().parse(buffer); } catch { throw fail('Plik 3MF nie zawiera modelu 3D, który da się odczytać (uszkodzone lub niepełne archiwum).'); }

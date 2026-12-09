@@ -451,7 +451,8 @@ handle('meta:set', async (rel, patch) => {
   if (next.source === '') delete next.source;
   if (Array.isArray(next.collections) && !next.collections.length) delete next.collections;
   if (next.thumbView === null) delete next.thumbView;
-  const empty = !(next.tags && next.tags.length) && !next.notes && !next.status && !next.favorite && !next.print && !next.source && !next.collections && !next.thumbView;
+  if (!next.splitObjects) delete next.splitObjects;
+  const empty = !(next.tags && next.tags.length) && !next.notes && !next.status && !next.favorite && !next.print && !next.source && !next.collections && !next.thumbView && !next.splitObjects;
   if (empty) delete meta.files[rel]; else meta.files[rel] = next;
   saveMetaSoon();
   return meta.files[rel] || null;
