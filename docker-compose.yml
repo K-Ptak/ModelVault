@@ -1,0 +1,25 @@
+# ModelVault – wersja serwerowa. Uruchomienie: docker compose up -d, potem http://<IP serwera>:8080
+# Pierwsze wejście na stronę tworzy konto (albo ustaw MV_ADMIN_USER / MV_ADMIN_PASSWORD poniżej).
+# Serwer niczego nie wymusza poza logowaniem – dostęp z sieci (firewall, VPN, reverse proxy, HTTPS) ustawiasz sam.
+services:
+  modelvault:
+    image: ghcr.io/k-ptak/modelvault:latest
+    container_name: modelvault
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    # właściciel plików w wolumenach (domyślnie użytkownik 1000:1000)
+    # user: "1000:1000"
+    environment:
+      TZ: Europe/Warsaw
+      # MV_ADMIN_USER: admin
+      # MV_ADMIN_PASSWORD: zmien-mnie
+      # kilka bibliotek: MV_LIBRARY_ROOTS: /library:/library2
+      # HTTPS bez reverse proxy (np. dla powiadomień w przeglądarce):
+      # TLS_CERT: /certs/fullchain.pem
+      # TLS_KEY: /certs/privkey.pem
+    volumes:
+      - ./data:/data              # konta, ustawienia, zamówienia, miniatury, kopie, kosz
+      - /srv/modele3d:/library    # folder z modelami 3D (biblioteka)
+      # - ./inbox:/data/inbox     # „Pobrane”: wrzucone tu pliki trafią do biblioteki
+      # - ./certs:/certs:ro

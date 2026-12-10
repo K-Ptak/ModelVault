@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ModelVault</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/public/login.css">
+</head>
+<body>
+  <form class="box" id="form" autocomplete="on">
+    <div class="brand"><span class="logo"></span>ModelVault</div>
+    <h1 id="title"></h1>
+    <p class="lead" id="lead"></p>
+    <label class="setup-only"><span data-t="name"></span><input id="displayName" autocomplete="name" maxlength="60"></label>
+    <label><span data-t="user"></span><input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label>
+    <label><span data-t="pass"></span><input id="password" type="password" autocomplete="current-password" required></label>
+    <label class="setup-only"><span data-t="pass2"></span><input id="password2" type="password" autocomplete="new-password"></label>
+    <div class="err" id="err" hidden></div>
+    <button type="submit" id="go"></button>
+    <p class="foot" id="foot"></p>
+  </form>
+  <script src="/public/login.js"></script>
+</body>
+</html>

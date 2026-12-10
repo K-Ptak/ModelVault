@@ -845,6 +845,13 @@ function createBackend(host) {
       return toRel(dst);
     },
     get meta() { return meta; },
+    /** Zatrzymuje obserwowanie folderów (koniec pracy serwera / testy). */
+    stop() {
+      if (watcher) { try { watcher.close(); } catch {} watcher = null; }
+      for (const w of inboxWatchers) { try { w.close(); } catch {} }
+      inboxWatchers = [];
+      clearTimeout(saveTimer);
+    },
     exportData() { return { app: 'ModelVault', kind: 'export', version: app.getVersion(), createdAt: Date.now(), settings, library: root ? { root, meta } : null }; },
   };
 }
