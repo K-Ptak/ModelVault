@@ -33,6 +33,8 @@ const MT = {
     'Ścieżka poza biblioteką': 'Path is outside the library',
     'Plik kopii jest uszkodzony': 'The backup file is damaged',
     'Otwórz ModelVault': 'Open ModelVault',
+    'Nieznany folder biblioteki': 'Unknown library folder',
+    'Folder biblioteki nie istnieje': 'The library folder no longer exists',
     'Zakończ': 'Quit',
     'Wybierz folder z modelami 3D': 'Choose the folder with your 3D models',
     'Nie można przenieść folderu do niego samego': 'A folder cannot be moved into itself',
@@ -54,6 +56,8 @@ const MT = {
     'Ścieżka poza biblioteką': 'Pfad liegt außerhalb der Bibliothek',
     'Plik kopii jest uszkodzony': 'Die Sicherungsdatei ist beschädigt',
     'Otwórz ModelVault': 'ModelVault öffnen',
+    'Nieznany folder biblioteki': 'Unbekannter Bibliotheksordner',
+    'Folder biblioteki nie istnieje': 'Der Bibliotheksordner existiert nicht mehr',
     'Zakończ': 'Beenden',
     'Wybierz folder z modelami 3D': 'Ordner mit 3D-Modellen auswählen',
     'Nie można przenieść folderu do niego samego': 'Ein Ordner kann nicht in sich selbst verschoben werden',
@@ -338,8 +342,11 @@ function startWatcher() {
 }
 
 async function setRoot(p) {
+  // zmiana biblioteki: najpierw zapisz oczekujące tagi/notatki poprzedniej, żeby nie trafiły do nowej
+  if (root && root !== p) { clearTimeout(saveTimer); try { await saveMetaNow(); } catch {} }
   root = p;
   config.root = p;
+  config.recent = [p, ...(Array.isArray(config.recent) ? config.recent : []).filter((x) => x !== p)].slice(0, 8);
   saveConfig();
   await loadMeta();
   startWatcher();
@@ -361,6 +368,17 @@ handle('lib:choose', async () => {
   await setRoot(r.filePaths[0]);
   return scan();
 });
+
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+/** Ostatnio używane biblioteki (istniejące foldery) – do szybkiego przełączania. */
+handle('lib:recent', async () => (Array.isArray(config.recent) ? config.recent : []).map((p) => ({ path: p, name: path.basename(p) || p, current: p === root, exists: isDir(p) })));
+handle('lib:open', async (p) => {
+  if (!(Array.isArray(config.recent) && config.recent.includes(p))) throw new Error(mt('Nieznany folder biblioteki'));
+  if (!isDir(p)) throw new Error(mt('Folder biblioteki nie istnieje'));
+  await setRoot(p);
+  return scan();
+});
+handle('lib:forget', async (p) => { config.recent = (config.recent || []).filter((x) => x !== p); saveConfig(); return true; });
 
 handle('file:read', async (rel) => {
   const buf = await fsp.readFile(toAbs(rel));

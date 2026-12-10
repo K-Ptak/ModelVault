@@ -337,6 +337,7 @@ function folderMenu(rel, x, y) {
     items.push({ label: T('Przenieś do…'), action: async () => { const d = await pickFolderModal(T('Przenieś folder „{0}”', { 0: (baseName(rel)) }), [rel]); if (d !== null) await moveItems([rel], d); } });
   }
   items.push('-', { label: T('Pokaż w Eksploratorze'), action: () => rel ? api.reveal(rel) : api.openRoot() });
+  if (!rel) items.push({ label: T('Zmień folder biblioteki…'), action: chooseLibrary });
   if (rel) items.push('-', { label: T('Usuń folder (do Kosza)'), danger: true, action: () => trashItems([rel], true) });
   ctxMenu(x, y, items);
 }
@@ -2022,7 +2023,7 @@ function tabNotify(body) {
 function openSettings(tab = 'appearance') {
   return modal(`<div class="settings">
     <div class="s-head"><h3>${T('Ustawienia')}</h3>
-      <div class="tabs"><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button><button data-tab="about">${T('O programie')}</button></div></div>
+      <div class="tabs"><button data-tab="library">${T('Biblioteka')}</button><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button><button data-tab="about">${T('O programie')}</button></div></div>
     <div class="s-body" id="sBody"></div>
     <div class="btns"><button class="btn" id="sReset">${T('Przywróć domyślne')}</button><span style="flex:1"></span><button class="btn primary" id="sClose">${T('Gotowe')}</button></div>
   </div>`, (box, close) => {
@@ -2032,7 +2033,7 @@ function openSettings(tab = 'appearance') {
     const show = (t) => {
       current = t;
       box.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
-      ({ appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, about: tabAbout })[t](body);
+      ({ library: tabLibrary, appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, about: tabAbout })[t](body);
       box.querySelector('#sReset').hidden = !['appearance', 'pricing', 'filaments'].includes(t);
     };
     box.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => show(b.dataset.tab));
@@ -2979,11 +2980,60 @@ $('#vWire').onclick = (e) => { viewer.setWireframe(!viewer.wire); e.currentTarge
 $('#vTravel').onclick = (e) => { viewer.toggleTravel(); e.currentTarget.classList.toggle('on'); };
 
 // ---------- top bar ----------
+function libraryLoaded(r) {
+  lib = r; thumbs.clear(); sel.clear(); focused = null; st.folder = ''; st.special = 'all'; st.tag = null;
+  if (viewer) { viewer.clear(); viewer.currentRel = null; }
+  renderAll();
+  toast(T('Otwarto bibliotekę: {0}', { 0: lib.root }));
+}
 async function chooseLibrary() {
   const r = await safe(() => api.chooseLibrary());
-  if (r) { lib = r; thumbs.clear(); sel.clear(); focused = null; st.folder = ''; st.special = 'all'; st.tag = null; renderAll(); }
+  if (r) libraryLoaded(r);
+  return !!r;
 }
-$('#libPath').onclick = chooseLibrary;
+async function openRecentLibrary(p) {
+  const r = await safe(() => api.openLibrary(p));
+  if (r) libraryLoaded(r);
+  return !!r;
+}
+/** Menu pod przyciskiem ze ścieżką: ostatnie biblioteki, zmiana folderu, pokazanie w Eksploratorze. */
+async function libraryMenu(x, y) {
+  const recent = (await safe(() => api.recentLibraries())) || [];
+  const others = recent.filter((r) => !r.current && r.exists);
+  const items = [{ label: T('Zmień folder biblioteki…'), action: chooseLibrary }];
+  if (lib) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.openRoot() });
+  if (others.length) {
+    items.push('-');
+    for (const r of others.slice(0, 6)) items.push({ label: r.name, hint: r.path, action: () => openRecentLibrary(r.path) });
+  }
+  items.push('-', { label: T('Ustawienia biblioteki…'), action: () => openSettings('library') });
+  ctxMenu(x, y, items);
+}
+$('#libPath').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); libraryMenu(r.left, r.bottom + 4); };
+
+function tabLibrary(body) {
+  const draw = async () => {
+    const recent = (await safe(() => api.recentLibraries())) || [];
+    const others = recent.filter((r) => !r.current);
+    body.innerHTML = `
+      <div class="label" style="margin-top:0">${T('Bieżąca biblioteka')}</div>
+      <div class="lib-cur">
+        <div class="lib-path">${lib ? esc(lib.root) : `<span class="muted">${T('Nie wybrano folderu')}</span>`}</div>
+        ${lib ? `<div class="lib-stats">${T('{0} modeli · {1} folderów', { 0: lib.files.length, 1: (lib.folders || []).length })}</div>` : ''}
+        <div class="row"><button class="btn primary" id="lbChange">${T('Zmień folder…')}</button>${lib ? `<button class="btn" id="lbReveal">${T('Pokaż w Eksploratorze')}</button><button class="btn" id="lbReload">${T('Odśwież')}</button>` : ''}</div>
+      </div>
+      ${others.length ? `<div class="label">${T('Ostatnio używane')}</div>
+      <div class="lib-recent">${others.map((r) => `<div class="lr-row ${r.exists ? '' : 'missing'}"><div><b>${esc(r.name)}</b><small>${esc(r.path)}${r.exists ? '' : ' · ' + T('folder nie istnieje')}</small></div>
+        ${r.exists ? `<button class="btn small" data-open="${esc(r.path)}">${T('Otwórz')}</button>` : ''}<button class="icon-btn" data-forget="${esc(r.path)}" title="${T('Usuń z listy')}">✕</button></div>`).join('')}</div>` : ''}
+      <p class="hint">${T('Biblioteka to zwykły folder na dysku – podfoldery są kategoriami. Tagi, notatki, kolekcje i ustawienia wydruku są zapisane w pliku .modelvault.json w tym folderze, więc po powrocie do biblioteki wszystko na Ciebie czeka. Filamenty, zamówienia i klienci są wspólne dla wszystkich bibliotek.')}</p>`;
+    body.querySelector('#lbChange').onclick = async () => { if (await chooseLibrary()) draw(); };
+    const rv = body.querySelector('#lbReveal'); if (rv) rv.onclick = () => api.openRoot();
+    const rl = body.querySelector('#lbReload'); if (rl) rl.onclick = async () => { await reload(); draw(); toast(T('Odświeżono bibliotekę')); };
+    body.querySelectorAll('[data-open]').forEach((b) => b.onclick = async () => { if (await openRecentLibrary(b.dataset.open)) draw(); });
+    body.querySelectorAll('[data-forget]').forEach((b) => b.onclick = async () => { await safe(() => api.forgetLibrary(b.dataset.forget)); draw(); });
+  };
+  draw();
+}
 let searchT = null;
 $('#search').oninput = (e) => { clearTimeout(searchT); searchT = setTimeout(() => { st.search = e.target.value; renderGrid(); }, 120); };
 $('#format').value = st.format;

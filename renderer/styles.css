@@ -616,7 +616,7 @@ tr.ord-detail textarea { min-height: 54px; }
 .pcard input[type=number]:focus, .pcard select:focus { border-color: var(--accent); }
 .pcard .inp em { font-style: normal; color: var(--dim); margin-left: 2px; }
 .settings .s-head { flex-wrap: wrap; column-gap: 16px; }
-.settings .s-head .tabs { flex-wrap: nowrap; margin-left: auto; }
+.settings .s-head .tabs { flex-wrap: wrap; margin-left: 0; justify-content: flex-start; }
 
 /* kalendarz */
 .cal-head { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
@@ -718,3 +718,19 @@ body.wide-view .detail { display: none; }
 .lp-card.on { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .check.split-obj { margin: 4px 0 8px; font-size: 12.5px; }
 .check.split-obj small { color: var(--dim); margin-left: 6px; }
+/* przycisk biblioteki w pasku + ustawienia biblioteki */
+.libpath { display: inline-flex; align-items: center; gap: 7px; }
+.libpath #libPathText { overflow: hidden; text-overflow: ellipsis; }
+.libpath .lp-ico { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; }
+.libpath .lp-caret { font-size: 10px; color: var(--dim); flex: none; }
+#ctx .it small { display: block; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-cur { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: rgba(255,255,255,.015); }
+.lib-path { font-family: var(--mono); font-size: 13px; word-break: break-all; margin-bottom: 4px; }
+.lib-stats { font-size: 12px; color: var(--dim); margin-bottom: 10px; }
+.lib-cur .row { gap: 8px; }
+.lib-recent { display: flex; flex-direction: column; gap: 4px; }
+.lr-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; }
+.lr-row > div { flex: 1; min-width: 0; }
+.lr-row b { display: block; font-size: 13px; }
+.lr-row small { display: block; color: var(--dim); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-row.missing { opacity: .55; }
