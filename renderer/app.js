@@ -7,6 +7,9 @@ import { priceItems, slicerInfoFromGcode, slicerInfoFrom3mf, fmtMoney, fmtNum, f
 
 const api = window.api;
 const $ = (s) => document.querySelector(s);
+/** Wersja serwerowa w przeglądarce (renderer/web-api.js). */
+const WEB = api.platform === 'web';
+if (WEB) document.body.classList.add('web');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const OTHER_EXT = new Set(['step', 'stp', 'scad', 'f3d', 'blend', 'bgcode', 'amf', 'fbx', 'glb', 'gltf', 'iges', 'igs', 'lys', 'chitubox', 'ctb']);
 
@@ -336,7 +339,8 @@ function folderMenu(rel, x, y) {
     items.push({ label: T('Zmień nazwę…'), hint: 'F2', action: () => renameItem(rel, true) });
     items.push({ label: T('Przenieś do…'), action: async () => { const d = await pickFolderModal(T('Przenieś folder „{0}”', { 0: (baseName(rel)) }), [rel]); if (d !== null) await moveItems([rel], d); } });
   }
-  items.push('-', { label: T('Pokaż w Eksploratorze'), action: () => rel ? api.reveal(rel) : api.openRoot() });
+  items.push('-');
+  if (!WEB) items.push({ label: T('Pokaż w Eksploratorze'), action: () => rel ? api.reveal(rel) : api.openRoot() });
   if (!rel) items.push({ label: T('Zmień folder biblioteki…'), action: chooseLibrary });
   if (rel) items.push('-', { label: T('Usuń folder (do Kosza)'), danger: true, action: () => trashItems([rel], true) });
   ctxMenu(x, y, items);
@@ -375,6 +379,13 @@ function makeDropTarget(el, destRel) {
 }
 
 async function importDropped(fileList, destRel) {
+  if (WEB) {
+    const files = [...fileList].filter((f) => f.size > 0 || f.type);
+    if (!files.length) return toast(T('Foldery trzeba wysłać jako pliki lub archiwum ZIP'), true);
+    const r = await safe(() => api.uploadFiles(files, destRel, (i, n, name) => { if (n > 1) toast(T('Wysyłam {0} z {1}: {2}', { 0: i + 1, 1: n, 2: name }), false, null, 60000); }));
+    if (r) { toast(T('Wysłano {0} {1} do „{2}”', { 0: (r.length), 1: (r.length === 1 ? T('element') : T('elementy')), 2: (folderLabel(destRel)) })); await reload(); }
+    return;
+  }
   const paths = [...fileList].map((f) => api.pathForFile(f)).filter(Boolean);
   if (!paths.length) return;
   const r = await safe(() => api.importFiles(paths, destRel));
@@ -566,7 +577,8 @@ grid.addEventListener('contextmenu', (e) => {
   const items = [];
   items.push(...openMenuItems(rels));
   items.push('-');
-  if (one) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.reveal(rel) });
+  if (one && !WEB) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.reveal(rel) });
+  if (WEB) items.push({ label: rels.length > 1 ? T('Pobierz pliki') : T('Pobierz plik'), action: () => api.download(rels) });
   items.push({ label: T('Przenieś do…'), action: async () => { const d = await pickFolderModal(one ? T('Przenieś „{0}”', { 0: (baseName(rel)) }) : T('Przenieś {0} pliki', { 0: (rels.length) })); if (d !== null) await moveItems(rels, d); } });
   if (one) items.push({ label: T('Zmień nazwę…'), hint: 'F2', action: () => renameItem(rel, false) });
   items.push('-');
@@ -1403,7 +1415,7 @@ function saveOrderToHistory(lines, r) {
     items: valid.map((l) => ({ rel: l.it.rel || null, name: l.name, qty: l.qty, copies: l.copies, minutes: l.minutes || 0, plates: l.plates || 1,
       parts: l.parts.map((p) => ({ name: p.name || '', filamentId: p.filament ? p.filament.id : null, label: filLabel(p.filament), hex: p.filament ? p.filament.hex : null, grams: p.grams || 0, pricePerKg: p.filament ? p.filament.pricePerKg : 0 })) })),
     totals: { cost: r.cost, price: r.price, grams: r.grams, minutes: r.minutes, prints: r.prints, filament: r.filament, energy: r.energy, wear: r.wear, labor: r.labor, buffer: r.buffer },
-    agreedPrice: null, consumedLog: null, note: '',
+    agreedPrice: null, consumedLog: null, note: '', ...(ME ? { createdBy: ME.displayName || ME.username } : {}),
   };
   S.orders.unshift(o);
   saveSettings();
@@ -1555,13 +1567,13 @@ function slicerChoices() {
 function defaultSlicer() { return S.slicers.default === 'system' ? null : slicerChoices()[0] || null; }
 function openWith(slicer, rels) { api.openInSlicer(slicer ? slicer.path : 'system', rels).catch((e) => toast(e.message, true)); }
 function openDefault(rels) { openWith(defaultSlicer(), rels); }
-const openLabel = () => { const d = defaultSlicer(); return d ? T('Otwórz w {0}', { 0: (d.name) }) : T('Otwórz'); };
+const openLabel = () => { const d = defaultSlicer(); return d ? T('Otwórz w {0}', { 0: (d.name) }) : WEB ? T('Pobierz') : T('Otwórz'); };
 function openMenuItems(rels, includeDefault = true) {
   const d = defaultSlicer();
   const items = [];
   if (includeDefault) items.push({ label: openLabel(), hint: 'Enter', action: () => openDefault(rels) });
   for (const s of slicerChoices()) if (!d || s.id !== d.id) items.push({ label: T('Otwórz w {0}', { 0: (s.name) }), action: () => openWith(s, rels) });
-  if (d) items.push({ label: T('Otwórz programem domyślnym systemu'), action: () => openWith(null, rels) });
+  if (d) items.push({ label: WEB ? T('Pobierz plik') : T('Otwórz programem domyślnym systemu'), action: () => openWith(null, rels) });
   return items;
 }
 
@@ -1740,14 +1752,14 @@ async function offerFromCurrentOrder() {
   const r = priceItems(lines.map(lineItem), P());
   const html = await buildOfferHtml({ no: null, name: order().name, client: clientById(order().clientId), items: lines.map((l) => ({ rel: l.f ? l.f.rel : null, name: l.name, qty: l.qty, copies: l.copies, minutes: l.minutes || 0, plates: l.plates || 1, parts: l.parts.map((p) => ({ grams: p.grams || 0, filament: p.filament })) })), total: P().margin > 0 || P().roundTo > 0 ? r.price : r.cost, cost: r.cost });
   const p = await safe(() => api.savePdf(html, T('Oferta - {0}.pdf', { 0: ((order().name || T('wycena')).replace(/[\\/:*?"<>|]/g, '_')) })));
-  if (p) toast(T('Zapisano ofertę PDF'));
+  if (p) toast(WEB ? T('Otworzono okno drukowania – wybierz „Zapisz jako PDF”') : T('Zapisano ofertę PDF'));
 }
 async function offerFromOrder(o) {
   const html = await buildOfferHtml({ no: o.no, name: o.name, client: clientById(o.clientId) || (o.clientName ? { name: o.clientName } : null), createdAt: o.createdAt,
     items: o.items.map((it) => ({ rel: it.rel && lib && lib.files.some((f) => f.rel === it.rel) ? it.rel : null, name: it.name, qty: it.qty, copies: it.copies || 1, minutes: it.minutes, plates: it.plates || 1, parts: it.parts.map((p) => ({ grams: p.grams, filament: filamentById(p.filamentId) || { id: p.filamentId, pricePerKg: p.pricePerKg, color: p.label, type: '' } })) })),
     total: finalPrice(o), cost: o.totals.cost });
   const p = await safe(() => api.savePdf(html, T('Oferta {0} - {1}.pdf', { 0: (o.no.replace('/', '-')), 1: (o.name.replace(/[\\/:*?"<>|]/g, '_')) })));
-  if (p) toast(T('Zapisano ofertę PDF'));
+  if (p) toast(WEB ? T('Otworzono okno drukowania – wybierz „Zapisz jako PDF”') : T('Zapisano ofertę PDF'));
 }
 
 // ---------- kolejka druku ----------
@@ -2118,13 +2130,14 @@ function tabNotify(body) {
         <label class="check"><input type="checkbox" id="nQueue" ${N.queueLate ? 'checked' : ''}> ${T('Ostrzegaj, gdy według kolejki druku zamówienie nie zdąży na termin')}</label>
         <label class="check"><input type="checkbox" id="nPlans" ${N.plans ? 'checked' : ''}> ${T('Przypominaj o zaplanowanych wydrukach (o wybranej godzinie albo rano)')}</label>
       </div>
-      <div class="label">${T('Praca w tle')}</div>
+      ${WEB ? webNotifyHtml() : `<div class="label">${T('Praca w tle')}</div>
       <label class="check"><input type="checkbox" id="nBg" ${N.background ? 'checked' : ''}> ${T('Po zamknięciu okna działaj w tle (ikona w zasobniku systemowym)')}</label>
       <label class="check"><input type="checkbox" id="nAuto" ${N.autostart ? 'checked' : ''} ${N.background ? '' : 'disabled'}> ${T('Uruchamiaj ModelVault w tle przy starcie systemu')}</label>
-      <p class="hint">${T('Powiadomienia działają, gdy ModelVault jest uruchomiony. Z pracą w tle i autostartem przypomnienia przyjdą nawet przy zamkniętym oknie. Zaległe przypomnienia o terminach pokażę po uruchomieniu.')}</p>
+      <p class="hint">${T('Powiadomienia działają, gdy ModelVault jest uruchomiony. Z pracą w tle i autostartem przypomnienia przyjdą nawet przy zamkniętym oknie. Zaległe przypomnienia o terminach pokażę po uruchomieniu.')}</p>`}
       <button class="btn" id="nTest">${T('Wyślij powiadomienie testowe')}</button>`;
     const bind = (id, k, num) => { body.querySelector(id).onchange = (e) => { N[k] = num ? +e.target.value : e.target.checked; if (k === 'background' && !N.background) N.autostart = false; saveSettings(); draw(); updateBell(); }; };
-    bind('#nOn', 'enabled'); bind('#nDays', 'daysBefore', true); bind('#nHour', 'hour', true); bind('#nLate', 'overdueDaily'); bind('#nQueue', 'queueLate'); bind('#nPlans', 'plans'); bind('#nBg', 'background'); bind('#nAuto', 'autostart');
+    bind('#nOn', 'enabled'); bind('#nDays', 'daysBefore', true); bind('#nHour', 'hour', true); bind('#nLate', 'overdueDaily'); bind('#nQueue', 'queueLate'); bind('#nPlans', 'plans'); if (!WEB) { bind('#nBg', 'background'); bind('#nAuto', 'autostart'); }
+    const perm = body.querySelector('#nPerm'); if (perm) perm.onclick = async () => { try { await Notification.requestPermission(); } catch {} draw(); };
     body.querySelector('#nTest').onclick = () => {
       try { new Notification(T('ModelVault – powiadomienie testowe'), { body: T('Tak będą wyglądać przypomnienia o terminach.'), icon: 'icon.png' }); toast(T('Wysłano powiadomienie testowe')); }
       catch { toast(T('System nie pozwolił wyświetlić powiadomienia'), true); }
@@ -2137,7 +2150,7 @@ function tabNotify(body) {
 function openSettings(tab = 'appearance') {
   return modal(`<div class="settings">
     <div class="s-head"><h3>${T('Ustawienia')}</h3>
-      <div class="tabs"><button data-tab="library">${T('Biblioteka')}</button><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button><button data-tab="about">${T('O programie')}</button></div></div>
+      <div class="tabs"><button data-tab="library">${T('Biblioteka')}</button><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button>${WEB ? `<button data-tab="accounts">${T('Konta')}</button>` : ''}<button data-tab="about">${T('O programie')}</button></div></div>
     <div class="s-body" id="sBody"></div>
     <div class="btns"><button class="btn" id="sReset">${T('Przywróć domyślne')}</button><span style="flex:1"></span><button class="btn primary" id="sClose">${T('Gotowe')}</button></div>
   </div>`, (box, close) => {
@@ -2147,7 +2160,7 @@ function openSettings(tab = 'appearance') {
     const show = (t) => {
       current = t;
       box.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
-      ({ library: tabLibrary, appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, about: tabAbout })[t](body);
+      ({ library: tabLibrary, appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, accounts: tabAccounts, about: tabAbout })[t](body);
       box.querySelector('#sReset').hidden = !['appearance', 'pricing', 'filaments'].includes(t);
     };
     box.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => show(b.dataset.tab));
@@ -2395,6 +2408,7 @@ function tabPrinters(body) {
 }
 
 function tabSlicers(body) {
+  if (WEB) return tabSlicersWeb(body);
   const sl = S.slicers;
   const draw = () => {
     const list = sl.list || [];
@@ -2444,7 +2458,7 @@ function tabInbox(body) {
   const apply = async () => { saveSettings(); await api.setSettings(S); await api.inboxApply(); renderSidebar(); };
   body.querySelector('#iEn').onchange = async (e) => { ib.enabled = e.target.checked; if (ib.enabled) ib.enabledAt = Date.now(); await apply(); tabInbox(body); };
   body.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => { ib.folders.splice(+b.dataset.rm, 1); await apply(); tabInbox(body); });
-  body.querySelector('#iAddF').onclick = async () => { const p = await api.inboxPickFolder(); if (p) { ib.folders = [...(ib.folders || []), p]; await apply(); tabInbox(body); } };
+  body.querySelector('#iAddF').onclick = async () => { const p = WEB ? await serverFolderModal(T('Folder do śledzenia'), (ib.folders || [])[0] || '') : await api.inboxPickFolder(); if (p) { ib.folders = [...(ib.folders || []), p]; await apply(); tabInbox(body); } };
   body.querySelector('#iMode').onchange = async (e) => { ib.mode = e.target.value; await apply(); };
   body.querySelector('#iTarget').onchange = async (e) => { const v = e.target.value.trim().replace(/[\\:*?"<>|]/g, '_'); if (v) { ib.target = v; await apply(); } };
   body.querySelector('#iZip').onchange = async (e) => { ib.unzip = e.target.checked; await apply(); };
@@ -2465,7 +2479,7 @@ async function tabBackup(body) {
   const list = await api.backupList().catch(() => []);
   body.innerHTML = `<p class="hint" style="margin-top:0">${T('Kopia obejmuje ustawienia, filamenty, magazyn, klientów, historię zamówień oraz tagi i notatki bieżącej biblioteki. Same pliki modeli nie są kopiowane.')}</p>
     <label class="check"><input type="checkbox" id="bkAuto" ${S.backup.auto ? 'checked' : ''}> ${T('Automatyczna kopia raz dziennie (trzymam {0} ostatnich)', { 0: (S.backup.keep) })}</label>
-    <div class="btns" style="justify-content:flex-start"><button class="btn primary" id="bkNow">${T('Zrób kopię teraz')}</button><button class="btn" id="bkExp">${T('Eksportuj do pliku…')}</button><button class="btn" id="bkImp">${T('Importuj z pliku…')}</button><button class="btn" id="bkDir">${T('Otwórz folder kopii')}</button></div>
+    <div class="btns" style="justify-content:flex-start"><button class="btn primary" id="bkNow">${T('Zrób kopię teraz')}</button><button class="btn" id="bkExp">${T('Eksportuj do pliku…')}</button><button class="btn" id="bkImp">${T('Importuj z pliku…')}</button>${WEB ? '' : `<button class="btn" id="bkDir">${T('Otwórz folder kopii')}</button>`}</div>
     <label class="check"><input type="checkbox" id="bkLib" checked> ${T('Przy przywracaniu nadpisz też tagi i notatki bieżącej biblioteki')}</label>
     <div class="label">${T('Ostatnie kopie')}</div>
     <div class="folder-pick bk-list">${list.map((x) => { const m = x.name.match(/(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})/); return `<div class="frow"><span>${m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : esc(x.name)}</span><small>${fmtSize(x.size)}</small><button class="btn" data-restore="${esc(x.name)}">${T('Przywróć')}</button></div>`; }).join('') || `<div class="muted-note">${T('Brak kopii')}</div>`}</div>`;
@@ -2474,7 +2488,7 @@ async function tabBackup(body) {
   body.querySelector('#bkNow').onclick = async () => { await api.setSettings(S); const n = await safe(() => api.backupCreate()); if (n) { toast(T('Zrobiono kopię')); tabBackup(body); } };
   body.querySelector('#bkExp').onclick = async () => { await api.setSettings(S); const p = await safe(() => api.backupExport()); if (p) toast(T('Wyeksportowano kopię')); };
   body.querySelector('#bkImp').onclick = async () => after(await safe(() => api.backupImport(body.querySelector('#bkLib').checked)));
-  body.querySelector('#bkDir').onclick = () => api.backupOpenDir();
+  const bkDir = body.querySelector('#bkDir'); if (bkDir) bkDir.onclick = () => api.backupOpenDir();
   body.querySelectorAll('[data-restore]').forEach((b) => b.onclick = async (e) => {
     const btn = e.currentTarget;
     if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; btn.textContent = T('Na pewno?'); setTimeout(() => { btn.dataset.armed = ''; btn.textContent = T('Przywróć'); }, 3000); return; }
@@ -2487,7 +2501,7 @@ async function tabAbout(body) {
     <div class="label">${T('Konfiguracja')}</div>
     <button class="btn" id="abOnb">${T('Uruchom kreator konfiguracji ponownie')}</button>
     <div class="label">${T('Aktualizacje')}</div>
-    ${v.updater ? `<label class="check"><input type="checkbox" id="upAuto" ${S.updates.auto ? 'checked' : ''}> ${T('Sprawdzaj aktualizacje przy starcie')}</label>
+    ${v.web ? `<p class="hint">${T('To wersja serwerowa. Aktualizujesz ją po stronie serwera, np. pobierając nowy obraz Dockera (docker compose pull && docker compose up -d).')}</p>` : v.updater ? `<label class="check"><input type="checkbox" id="upAuto" ${S.updates.auto ? 'checked' : ''}> ${T('Sprawdzaj aktualizacje przy starcie')}</label>
       <button class="btn" id="upNow">${T('Sprawdź teraz')}</button> <span class="vsub" id="upMsg"></span>${v.mode === 'manual' ? `<p class="hint">${T('W tej wersji aplikacji aktualizację pobierasz ręcznie ze strony GitHub – ModelVault powie Ci, gdy pojawi się nowa wersja.')}</p>` : ''}`
       : `<p class="hint">${T('{0} Nowe wersje znajdziesz na GitHubie w zakładce Releases.', { 0: (v.portable ? T('To wersja przenośna (ZIP) – aktualizacje automatyczne działają w wersji instalowanej.') : T('Aktualizacje automatyczne działają w zainstalowanej wersji (Windows, Linux AppImage).')) })}</p>`}`;
   body.querySelector('#abOnb').onclick = () => { $('#modalBack').hidden = true; $('#modal').innerHTML = ''; openOnboarding(); };
@@ -2535,11 +2549,11 @@ function openOnboarding() {
       return `<h2>${T('Którego slicera używasz?')}</h2>
       <p class="lead">${T('Domyślny slicer otwiera modele po dwukliku i klawiszem Enter. Pozostałe zaznaczone będą dostępne w menu „Otwórz w…”.')}</p>
       ${list.length ? `<div class="onb-cards">${list.map((x) => `<label class="onb-card ${S.slicers.default === x.id ? 'on' : ''}" data-def="${esc(x.id)}">
-          <input type="radio" name="osl" ${S.slicers.default === x.id ? 'checked' : ''}><b>${esc(x.name)}</b><small title="${esc(x.path)}">${esc(x.path)}</small>
+          <input type="radio" name="osl" ${S.slicers.default === x.id ? 'checked' : ''}><b>${esc(x.name)}</b><small title="${esc(x.path)}">${WEB ? T('otwiera plik z serwera przez link w przeglądarce') : esc(x.path)}</small>
           <span class="onb-show"><input type="checkbox" data-en="${esc(x.id)}" ${x.enabled ? 'checked' : ''}> ${T('pokazuj w menu')}</span></label>`).join('')}
-          <label class="onb-card ${S.slicers.default === 'system' ? 'on' : ''}" data-def="system"><input type="radio" name="osl" ${S.slicers.default === 'system' ? 'checked' : ''}><b>${T('Program domyślny systemu')}</b><small>${T('to, co Windows otwiera dla danego pliku')}</small></label></div>`
+          <label class="onb-card ${S.slicers.default === 'system' ? 'on' : ''}" data-def="system"><input type="radio" name="osl" ${S.slicers.default === 'system' ? 'checked' : ''}><b>${WEB ? T('Pobierz plik') : T('Program domyślny systemu')}</b><small>${WEB ? T('plik trafi do folderu pobranych w przeglądarce') : T('to, co Windows otwiera dla danego pliku')}</small></label></div>`
         : `<div class="onb-path">${T('Nie znalazłem slicera w typowych miejscach.')}</div>`}
-      <div class="btns" style="justify-content:flex-start"><button class="btn" id="oSlAdd">${T('+ Wskaż inny slicer (.exe)…')}</button><button class="btn" id="oSlDet">${T('Wykryj ponownie')}</button></div>`;
+      <div class="btns" style="justify-content:flex-start"><button class="btn desktop-only" id="oSlAdd">${T('+ Wskaż inny slicer (.exe)…')}</button><button class="btn desktop-only" id="oSlDet">${T('Wykryj ponownie')}</button></div>`;
     },
     printer: () => `<h2>${T('Jakie masz drukarki?')}</h2>
       <p class="lead">${T('Wybierz swoją drukarkę (możesz dodać kilka) i zaznacz, czy masz AMS lub inny system wielomateriałowy. Na tej podstawie sprawdzam, czy model zmieści się na stole i czy kolory zmienią się automatycznie, oraz liczę prąd i zużycie drukarki.')}</p>
@@ -2823,13 +2837,13 @@ function renderDetail() {
     <textarea class="notes" id="dNotes" placeholder="${T('np. ustawienia druku, filament, podpory, link do źródła…')}">${esc(m.notes || '')}</textarea>
     <div class="btns">
       <span class="split"><button class="btn primary" id="dOpen">${esc(openLabel())}</button>${openMenuItems([rel], false).length ? `<button class="btn primary caret" id="dOpenMore" title="${T('Inne programy')}">▾</button>` : ''}</span>
-      <button class="btn" id="dReveal">${T('Pokaż w Eksploratorze')}</button>
+      <button class="btn" id="dReveal">${WEB ? T('Pobierz') : T('Pokaż w Eksploratorze')}</button>
       <button class="btn" id="dMove">${T('Przenieś…')}</button>
       <button class="btn danger" id="dDel">${T('Usuń')}</button>
     </div>`;
 
   $('#dName').onclick = () => renameItem(rel, false);
-  $('#dPath').onclick = () => api.reveal(rel);
+  $('#dPath').onclick = () => { if (!WEB) api.reveal(rel); };
   { const b = $('#dFitSet'); if (b) b.onclick = () => openSettings('printers'); }
   $('#dFav').onclick = () => setMetaMany([rel], (x) => ({ favorite: !x.favorite }));
   body.querySelectorAll('#dStatus [data-st]').forEach((b) => b.onclick = () => setStatus([rel], b.dataset.st));
@@ -2875,7 +2889,7 @@ function renderDetail() {
   };
   srcIn.onkeydown = (e) => { if (e.key === 'Enter') srcIn.blur(); };
   $('#dSrcOpen').onclick = () => { const u = metaOf(rel).source || urlFromText(metaOf(rel).notes); if (u) api.openExternal(u).catch((er) => toast(er.message, true)); };
-  $('#dReveal').onclick = () => api.reveal(rel);
+  $('#dReveal').onclick = () => (WEB ? api.download([rel]) : api.reveal(rel));
   $('#dMove').onclick = async () => { const d = await pickFolderModal(T('Przenieś „{0}”', { 0: (f.name) })); if (d !== null) await moveItems([rel], d); };
   $('#dDel').onclick = () => trashItems([rel], false);
   bindPricingSection(f);
@@ -3102,6 +3116,13 @@ function libraryLoaded(r) {
   toast(T('Otwarto bibliotekę: {0}', { 0: lib.root }));
 }
 async function chooseLibrary() {
+  if (WEB) {
+    const p = await serverFolderModal(T('Wybierz folder z modelami 3D'), lib ? lib.root : '', true);
+    if (!p) return false;
+    const r = await safe(() => api.setLibraryRoot(p));
+    if (r) libraryLoaded(r);
+    return !!r;
+  }
   const r = await safe(() => api.chooseLibrary());
   if (r) libraryLoaded(r);
   return !!r;
@@ -3116,7 +3137,7 @@ async function libraryMenu(x, y) {
   const recent = (await safe(() => api.recentLibraries())) || [];
   const others = recent.filter((r) => !r.current && r.exists);
   const items = [{ label: T('Zmień folder biblioteki…'), action: chooseLibrary }];
-  if (lib) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.openRoot() });
+  if (lib && !WEB) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.openRoot() });
   if (others.length) {
     items.push('-');
     for (const r of others.slice(0, 6)) items.push({ label: r.name, hint: r.path, action: () => openRecentLibrary(r.path) });
@@ -3135,7 +3156,7 @@ function tabLibrary(body) {
       <div class="lib-cur">
         <div class="lib-path">${lib ? esc(lib.root) : `<span class="muted">${T('Nie wybrano folderu')}</span>`}</div>
         ${lib ? `<div class="lib-stats">${T('{0} modeli · {1} folderów', { 0: lib.files.length, 1: (lib.folders || []).length })}</div>` : ''}
-        <div class="row"><button class="btn primary" id="lbChange">${T('Zmień folder…')}</button>${lib ? `<button class="btn" id="lbReveal">${T('Pokaż w Eksploratorze')}</button><button class="btn" id="lbReload">${T('Odśwież')}</button>` : ''}</div>
+        <div class="row"><button class="btn primary" id="lbChange">${T('Zmień folder…')}</button>${lib ? `${WEB ? '' : `<button class="btn" id="lbReveal">${T('Pokaż w Eksploratorze')}</button>`}<button class="btn" id="lbReload">${T('Odśwież')}</button>` : ''}</div>
       </div>
       ${others.length ? `<div class="label">${T('Ostatnio używane')}</div>
       <div class="lib-recent">${others.map((r) => `<div class="lr-row ${r.exists ? '' : 'missing'}"><div><b>${esc(r.name)}</b><small>${esc(r.path)}${r.exists ? '' : ' · ' + T('folder nie istnieje')}</small></div>
@@ -3148,6 +3169,185 @@ function tabLibrary(body) {
     body.querySelectorAll('[data-forget]').forEach((b) => b.onclick = async () => { await safe(() => api.forgetLibrary(b.dataset.forget)); draw(); });
   };
   draw();
+}
+
+// ---------- wersja serwerowa (przeglądarka) ----------
+let ME = null; // zalogowane konto
+/** Okno nad innymi oknami (np. nad ustawieniami) – własna warstwa, nie zamyka bieżącego modala. */
+function layerModal(html, onReady, wide = false) {
+  return new Promise((resolve) => {
+    const back = document.createElement('div');
+    back.className = 'modal-back layer';
+    back.innerHTML = `<div class="modal ${wide ? 'mid' : ''}">${html}</div>`;
+    document.body.appendChild(back);
+    const box = back.firstElementChild;
+    const close = (v) => { back.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
+    document.addEventListener('keydown', key, true);
+    back.onmousedown = (e) => { if (e.target === back) close(null); };
+    onReady(box, close);
+  });
+}
+/** Wybór folderu na serwerze – tylko w folderach udostępnionych przez administratora (MV_LIBRARY_ROOTS). */
+function serverFolderModal(title, start = '', allowCreate = false) {
+  return layerModal(`<h3>${esc(title)}</h3>
+    <div class="sf-path" id="sfPath"></div>
+    <div class="folder-pick sf-list" id="sfList"></div>
+    <p class="hint" style="margin:8px 0 0">${T('Widzisz tylko foldery, które administrator udostępnił serwerowi (zmienna MV_LIBRARY_ROOTS lub wolumeny w Dockerze).')}</p>
+    <div class="btns">${allowCreate ? `<button class="btn" id="sfNew" disabled>${T('Nowy folder…')}</button><span style="flex:1"></span>` : ''}<button class="btn" id="sfNo">${T('Anuluj')}</button><button class="btn primary" id="sfOk" disabled>${T('Wybierz ten folder')}</button></div>`, (box, close) => {
+    let cur = null;
+    const go = async (p) => {
+      const r = await safe(() => api.browseServer(p));
+      if (!r) { if (p) return go(''); return; }
+      cur = r;
+      box.querySelector('#sfPath').textContent = r.path || T('Udostępnione foldery');
+      box.querySelector('#sfOk').disabled = !r.path;
+      const nb = box.querySelector('#sfNew'); if (nb) nb.disabled = !r.path;
+      const rows = [];
+      if (r.path) rows.push(`<div data-p="${esc(r.parent || '')}">↑ ${T('wyżej')}</div>`);
+      for (const d of r.dirs) rows.push(`<div data-p="${esc(d.path)}">📁 ${esc(r.path ? d.name : d.path)}</div>`);
+      if (r.path && !r.dirs.length) rows.push(`<div class="muted-note" style="cursor:default">${T('brak podfolderów')}</div>`);
+      if (!r.path && !r.dirs.length) rows.push(`<div class="muted-note" style="cursor:default">${T('Serwer nie ma udostępnionych folderów. Ustaw MV_LIBRARY_ROOTS albo podłącz wolumen /library.')}</div>`);
+      box.querySelector('#sfList').innerHTML = rows.join('');
+    };
+    box.querySelector('#sfList').onclick = (e) => { const d = e.target.closest('[data-p]'); if (d) go(d.dataset.p); };
+    box.querySelector('#sfNo').onclick = () => close(null);
+    box.querySelector('#sfOk').onclick = () => close(cur && cur.path);
+    const nb = box.querySelector('#sfNew');
+    if (nb) nb.onclick = async () => {
+      const name = await layerPrompt(T('Nazwa nowego folderu'), '', T('Utwórz'));
+      if (!name) return;
+      const p = await safe(() => api.mkdirServer(cur.path, name));
+      if (p) go(p);
+    };
+    go(start || '');
+  });
+}
+function layerPrompt(title, value = '', okLabel = 'OK', type = 'text') {
+  return layerModal(`<h3>${esc(title)}</h3><input class="field" id="lpIn" type="${type}" spellcheck="false"><div class="btns"><button class="btn" id="lpNo">${T('Anuluj')}</button><button class="btn primary" id="lpOk">${esc(okLabel)}</button></div>`, (box, close) => {
+    const inp = box.querySelector('#lpIn'); inp.value = value; inp.focus(); inp.select();
+    box.querySelector('#lpNo').onclick = () => close(null);
+    box.querySelector('#lpOk').onclick = () => close(inp.value.trim() || null);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') close(inp.value.trim() || null); };
+  });
+}
+const accountError = (e) => ({ 'bad-username': T('Login może mieć 1–32 znaki: małe litery, cyfry, kropka, myślnik, podkreślenie.'), 'user-exists': T('Takie konto już istnieje.'), 'weak-password': T('Hasło musi mieć co najmniej 6 znaków.'), 'bad-password': T('Obecne hasło jest nieprawidłowe.'), 'last-user': T('Nie można usunąć ostatniego konta.'), self: T('Nie możesz usunąć konta, na którym jesteś zalogowany.') })[e && (e.code || e.message)] || (e && e.message) || String(e);
+async function accountSafe(fn) { try { return await fn(); } catch (e) { toast(accountError(e), true); return null; } }
+function passwordModal(forUser = null) {
+  const self = !forUser;
+  return layerModal(`<h3>${self ? T('Zmień hasło') : T('Nowe hasło dla {0}', { 0: esc(forUser.displayName) })}</h3>
+    ${self ? `<label class="fld-col"><span>${T('Obecne hasło')}</span><input class="field" type="password" id="pwOld" autocomplete="current-password"></label>` : ''}
+    <label class="fld-col"><span>${T('Nowe hasło')}</span><input class="field" type="password" id="pwNew" autocomplete="new-password"></label>
+    <label class="fld-col"><span>${T('Powtórz nowe hasło')}</span><input class="field" type="password" id="pwNew2" autocomplete="new-password"></label>
+    ${self ? `<p class="hint">${T('Pozostałe zalogowane przeglądarki zostaną wylogowane.')}</p>` : `<p class="hint">${T('Ta osoba zostanie wylogowana na wszystkich urządzeniach.')}</p>`}
+    <div class="btns"><button class="btn" id="pwNo">${T('Anuluj')}</button><button class="btn primary" id="pwOk">${T('Zapisz')}</button></div>`, (box, close) => {
+    box.querySelector(self ? '#pwOld' : '#pwNew').focus();
+    box.querySelector('#pwNo').onclick = () => close(false);
+    box.querySelector('#pwOk').onclick = async () => {
+      const n = box.querySelector('#pwNew').value;
+      if (n !== box.querySelector('#pwNew2').value) return toast(T('Hasła się różnią'), true);
+      const ok = await accountSafe(() => (self ? api.changePassword(box.querySelector('#pwOld').value, n) : api.users.setPassword(forUser.id, n)));
+      if (ok !== null) { toast(T('Zmieniono hasło')); close(true); }
+    };
+  });
+}
+function tabAccounts(body) {
+  const draw = async () => {
+    const list = (await accountSafe(() => api.users.list())) || [];
+    body.innerHTML = `<p class="hint" style="margin-top:0">${T('Każde konto ma pełny dostęp do biblioteki, zamówień, klientów, filamentów i magazynu. Własne są: wygląd, język, wycena (stawka, marża…), dane na ofertach i rachunkach, slicery oraz powiadomienia.')}</p>
+      <table class="ftable"><thead><tr><th>${T('Imię')}</th><th>${T('Login')}</th><th>${T('Utworzono')}</th><th></th></tr></thead><tbody>
+      ${list.map((u) => `<tr data-id="${esc(u.id)}"><td><b>${esc(u.displayName)}</b>${ME && u.id === ME.id ? ` <small class="muted-note" style="padding:0">${T('(to Ty)')}</small>` : ''}</td><td class="mono">${esc(u.username)}</td><td>${u.createdAt ? fmtDate(u.createdAt) : ''}</td>
+        <td class="nowrap"><button class="btn small" data-rn>${T('Zmień imię…')}</button><button class="btn small" data-pw>${T('Ustaw hasło…')}</button>${ME && u.id === ME.id ? '' : `<button class="icon-btn" data-del title="${T('Usuń konto')}">✕</button>`}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="label">${T('Nowe konto')}</div>
+      <div class="acc-new"><input class="field" id="anName" placeholder="${T('Imię')}" maxlength="60"><input class="field" id="anUser" placeholder="${T('Login')}" maxlength="32" autocapitalize="none" spellcheck="false"><input class="field" id="anPass" type="password" placeholder="${T('Hasło (min. 6 znaków)')}" autocomplete="new-password"><button class="btn primary" id="anAdd">${T('Dodaj konto')}</button></div>
+      <p class="hint">${T('Przekaż tej osobie adres serwera, login i hasło. Hasło może potem zmienić w menu swojego konta (prawy górny róg).')}</p>`;
+    body.querySelectorAll('tr[data-id]').forEach((tr) => {
+      const u = list.find((x) => x.id === tr.dataset.id);
+      tr.querySelector('[data-pw]').onclick = () => passwordModal(u.id === ME.id ? null : u);
+      tr.querySelector('[data-rn]').onclick = async () => {
+        const n = await layerPrompt(T('Imię wyświetlane'), u.displayName, T('Zapisz')); if (!n) return;
+        const r = await accountSafe(() => api.users.rename(u.id, n)); if (r) { if (u.id === ME.id) { ME = r; renderUserBtn(); } draw(); }
+      };
+      const d = tr.querySelector('[data-del]');
+      if (d) d.onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; btn.textContent = T('Na pewno?'); btn.classList.add('danger-armed'); setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ''; btn.textContent = '✕'; btn.classList.remove('danger-armed'); } }, 3000); return; }
+        if (await accountSafe(() => api.users.remove(u.id)) !== null) { toast(T('Usunięto konto {0}', { 0: u.displayName })); draw(); }
+      };
+    });
+    body.querySelector('#anAdd').onclick = async () => {
+      const u = { displayName: body.querySelector('#anName').value.trim(), username: body.querySelector('#anUser').value.trim().toLowerCase(), password: body.querySelector('#anPass').value };
+      const r = await accountSafe(() => api.users.create(u));
+      if (r) { toast(T('Dodano konto {0}', { 0: r.displayName })); draw(); }
+    };
+  };
+  draw();
+}
+function tabSlicersWeb(body) {
+  const sl = S.slicers;
+  const list = sl.list || [];
+  body.innerHTML = `<p class="hint" style="margin-top:0">${T('W przeglądarce slicer dostaje jednorazowy link do pliku z serwera (działa, gdy slicer jest zainstalowany na komputerze, z którego korzystasz). „Pobierz plik” zapisuje model w folderze pobranych.')}</p>
+    <table class="ftable"><thead><tr><th title="${T('Domyślny')}">★</th><th>${T('Pokazuj')}</th><th>${T('Slicer')}</th></tr></thead><tbody>
+    ${list.map((x, i) => `<tr data-i="${i}"><td><input type="radio" name="sdef" ${sl.default === x.id ? 'checked' : ''} ${x.enabled ? '' : 'disabled'}></td><td><input type="checkbox" data-en ${x.enabled ? 'checked' : ''}></td><td><b>${esc(x.name)}</b></td></tr>`).join('')}
+    <tr><td><input type="radio" name="sdef" ${sl.default === 'system' ? 'checked' : ''} data-system></td><td></td><td><b>${T('Pobierz plik')}</b></td></tr>
+    </tbody></table>
+    <p class="hint">${T('Przeglądarka za pierwszym razem zapyta, czy otworzyć aplikację slicera – zaznacz „zawsze zezwalaj” dla tego serwera.')}</p>`;
+  body.querySelectorAll('tbody tr[data-i]').forEach((tr) => {
+    const x = list[+tr.dataset.i];
+    tr.querySelector('input[type=radio]').onchange = () => { sl.default = x.id; saveSettings(); tabSlicersWeb(body); };
+    tr.querySelector('[data-en]').onchange = (e) => { x.enabled = e.target.checked; if (!x.enabled && sl.default === x.id) sl.default = 'system'; saveSettings(); tabSlicersWeb(body); };
+  });
+  body.querySelector('[data-system]').onchange = () => { sl.default = 'system'; saveSettings(); tabSlicersWeb(body); };
+}
+function webNotifyHtml() {
+  const has = typeof Notification !== 'undefined';
+  const perm = has ? Notification.permission : 'unsupported';
+  const secure = window.isSecureContext;
+  return `<div class="label">${T('Powiadomienia w przeglądarce')}</div>
+    ${!secure ? `<p class="hint warn">${T('Przeglądarki pokazują powiadomienia tylko na stronach HTTPS albo pod adresem localhost. Otwórz ModelVault przez HTTPS (np. reverse proxy albo zmienne TLS_CERT i TLS_KEY), aby je włączyć. Dzwonek w aplikacji działa zawsze.')}</p>`
+      : perm === 'granted' ? `<p class="hint">✓ ${T('Ta przeglądarka ma zgodę na powiadomienia.')}</p>`
+      : perm === 'denied' ? `<p class="hint warn">${T('Powiadomienia są zablokowane w ustawieniach tej przeglądarki dla tej strony. Odblokuj je przy pasku adresu.')}</p>`
+      : has ? `<button class="btn primary" id="nPerm">${T('Zezwól na powiadomienia w tej przeglądarce')}</button>` : `<p class="hint warn">${T('Ta przeglądarka nie obsługuje powiadomień.')}</p>`}
+    <p class="hint">${T('Przypomnienia przychodzą, gdy ModelVault jest otwarty w karcie przeglądarki. Zgodę daje się osobno w każdej przeglądarce i na każdym urządzeniu.')}</p>`;
+}
+function renderUserBtn() {
+  let b = $('#userBtn');
+  if (!b) {
+    b = document.createElement('button');
+    b.id = 'userBtn'; b.className = 'user-btn';
+    $('#settingsBtn').after(b);
+    b.onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      ctxMenu(r.right - 220, r.bottom + 4, [
+        { label: T('Zalogowano: {0}', { 0: ME.displayName }), hint: ME.username, action: () => {} },
+        '-',
+        { label: T('Zmień hasło…'), action: () => passwordModal() },
+        { label: T('Konta…'), action: () => openSettings('accounts') },
+        '-',
+        { label: T('Wyloguj'), action: () => api.logout() },
+      ]);
+    };
+  }
+  const name = (ME && ME.displayName) || '?';
+  b.title = name;
+  b.innerHTML = `<span class="ub-av">${esc(name.trim().charAt(0).toUpperCase() || '?')}</span><span class="ub-name">${esc(name)}</span>`;
+}
+/** Odświeżenie widoku po zmianach zrobionych przez inną osobę (albo w innej karcie). */
+function afterRemoteSettings(keys) {
+  if (keys.includes('appearance')) setModelColor(S.appearance.modelColor);
+  if (!$('#modalBack').hidden) return; // nie przerywamy edycji w otwartym oknie
+  updateOrderCount(); updateOrdersCount(); updateStockCount(); updateBell();
+  const v = st.special;
+  if (v === 'order') renderOrder(); else if (v === 'orders') renderOrders(); else if (v === 'stock') renderStock(); else if (v === 'clients') renderClients();
+  else if (v === 'calendar') renderCalendar(); else if (v === 'queue') renderQueue();
+  renderSidebar();
+}
+async function initWeb() {
+  ME = await api.me().catch(() => null);
+  renderUserBtn();
+  api.onRemoteSettings((keys) => afterRemoteSettings(keys));
+  api.onLibrarySwitched(async () => { const r = await safe(() => api.getLibrary()); if (r && (!lib || r.root !== lib.root)) { libraryLoaded(r); } });
 }
 let searchT = null;
 $('#search').oninput = (e) => { clearTimeout(searchT); searchT = setTimeout(() => { st.search = e.target.value; renderGrid(); }, 120); };
@@ -3199,6 +3399,7 @@ $('#newCollBtn').onclick = () => lib && newCollection(sel.size ? [...sel] : []);
 $('#stockNav').onclick = () => S && setView({ special: 'stock' });
 
 (async () => {
+  if (WEB) await initWeb();
   S = await api.getSettings();
   if (S.language && S.language !== LANG && LANGS[S.language]) { setLang(S.language); location.reload(); return; }
   if (!S.language) {

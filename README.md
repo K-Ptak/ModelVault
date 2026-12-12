@@ -34,6 +34,7 @@ so everything keeps working in File Explorer, and the app picks up changes as th
 - [Supported formats](#supported-formats)
 - [How pricing works](#how-pricing-works)
 - [Installation](#installation)
+- [Server version (self-hosting)](#server-version-self-hosting)
 - [How it works](#how-it-works)
 - [Development](#development)
 - [License](#license)
@@ -153,6 +154,73 @@ Each plate in a multi-plate file counts as a separate print. Every parameter can
 - *macOS* blocks apps from unidentified developers – right-click the app → **Open**, or run
   `xattr -cr /Applications/ModelVault.app` in Terminal once.
 
+## Server version (self-hosting)
+
+ModelVault can also run as a server – for example on a homelab or a Raspberry Pi – and be used from a browser
+at `http://<server-ip>:8080`. It is the same app with the same features, plus accounts for several people.
+
+**Accounts.** Nothing is visible without signing in. The first visit creates the first account; more people are added
+in *Settings → Accounts*. Every account has full access. Shared by everyone: the library, orders, clients, filaments,
+stock, printers, calendar and print queue. Personal to each account: appearance, language, pricing (rate, margin…),
+the details printed on quotes and invoices, slicers and notifications. Changes made by others show up live, and two
+people editing at the same time do not overwrite each other's orders or clients.
+
+**Network security is up to you.** The server does not force VPN, IP allow-lists or HTTPS – control access with your
+firewall, VPN or reverse proxy. HTTPS can be added with a reverse proxy or the `TLS_CERT` / `TLS_KEY` variables.
+
+### Docker (recommended)
+
+```yaml
+# docker-compose.yml
+services:
+  modelvault:
+    image: ghcr.io/k-ptak/modelvault:latest   # amd64 and arm64
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes:
+      - ./data:/data              # accounts, settings, orders, thumbnails, backups, trash
+      - /srv/3d-models:/library   # your model folder
+```
+
+```bash
+docker compose up -d
+```
+
+The full example with all options is in [`docker-compose.yml`](docker-compose.yml). `:latest` follows releases, `:edge` follows the `dev` branch.
+
+### Without Docker
+
+Node.js 20 or newer:
+
+```bash
+git clone https://github.com/K-Ptak/ModelVault.git && cd ModelVault
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci     # the server does not need Electron itself
+MV_LIBRARY_ROOTS=/srv/3d-models MV_DATA=./data npm run server
+```
+
+### Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | Address the server listens on |
+| `MV_DATA` | `/data` (Docker), `./data` | Accounts, settings, thumbnails, backups, trash |
+| `MV_LIBRARY_ROOTS` | `/library` | Folders the app may use as libraries, separated by `:` (the folder picker shows only these) |
+| `MV_INBOX` | `$MV_DATA/inbox` | "Downloads" inbox: files put here are moved into the library |
+| `MV_ADMIN_USER`, `MV_ADMIN_PASSWORD` | – | Create the first account on start instead of in the browser |
+| `TLS_CERT`, `TLS_KEY` | – | Serve HTTPS directly (paths to PEM files) |
+| `MV_MAX_UPLOAD_MB` | `1024` | Largest file that can be uploaded from the browser |
+
+### Differences from the desktop app
+
+- **Adding models:** drag files onto the window to upload them, or copy them into the library folder on the server.
+- **Slicers:** "Open in Bambu Studio / OrcaSlicer / PrusaSlicer" hands the slicer a one-time download link to the file;
+  other slicers – download the file.
+- **PDF quotes** open the browser's print dialog – choose *Save as PDF*.
+- **Notifications** come from the browser while ModelVault is open in a tab. Browsers allow them only over HTTPS or on `localhost`.
+- **Deleting** moves items to `$MV_DATA/trash/<date>/` on the server.
+- **Backups** contain the shared data and every account's preferences; accounts and passwords are not part of a backup.
+- Forgotten password: another account can set a new one in *Settings → Accounts*.
+
 ## How it works
 
 - **Your files are never converted.** The library is a folder on disk, and actions such as moving,
@@ -210,12 +278,16 @@ UI text is written in Polish in the source and wrapped in `T('…')`. That Polis
 ### Project structure
 
 ```
-├── main.js               # main process: file system, metadata, slicers, backups, updates, PDF
+├── main.js               # desktop host: window, tray, updates, PDF (uses core/backend.js)
 ├── preload.js            # secure IPC bridge between the window and the main process
+├── core/backend.js       # shared core: library, metadata, settings, backups, inbox, slicers
 ├── core/safe.js          # safe loading of data files, ZIP extraction limits
+├── server/               # server version: HTTP API, accounts, per-user settings, login page
+├── Dockerfile            # server image (amd64 + arm64)
 ├── renderer/
 │   ├── index.html        # UI
 │   ├── app.js            # UI logic: library, pricing, orders, stock, wizard
+│   ├── web-api.js        # browser version of the app API (server version only)
 │   ├── viewer.js         # 3D preview and thumbnails (three.js)
 │   ├── mc.js             # multicolour parsers: 3MF, G-code toolpaths
 │   ├── plates.js         # detection of multiple plates in one file
