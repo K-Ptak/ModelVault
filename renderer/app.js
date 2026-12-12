@@ -1,8 +1,8 @@
-import { Viewer, parseModel, renderThumbnail, computeStats, extract3mfThumbnail, setModelColor, slotGeomStats, PALETTE, VIEW_PRESETS } from './viewer.js';
+import { Viewer, parseModel, renderThumbnail, computeStats, extract3mfThumbnail, setModelColor, slotGeomStats, PALETTE, VIEW_PRESETS, sampleModel } from './viewer.js';
 import { gcodeColorInfo, hexDist } from './mc.js';
 import { T, LANG, LANGS, LOCALE, setLang } from './i18n.js';
 import { dayKey, parseDay, addDays, daysBetween, monthGrid, collectEvents, byDay, attentionCount, dueNotifications, pruneSent, isDay } from './calendar.js';
-import { PRINTER_LIBRARY, printerById, printerLabel, presetPrice, printerFromPreset, checkModelFit, MMU_LIBRARY, MMU_PROFILES, mmuById, mmuOptionsFor, printerSlots, checkColors } from './printers.js';
+import { PRINTER_LIBRARY, printerById, printerLabel, presetPrice, printerFromPreset, checkModelFit, MMU_LIBRARY, MMU_PROFILES, mmuById, mmuOptionsFor, printerSlots, checkColors, checkBatch, splitBatch, plateLayout } from './printers.js';
 import { priceItems, slicerInfoFromGcode, slicerInfoFrom3mf, fmtMoney, fmtNum, fmtDuration, parseDuration } from './pricing.js';
 
 const api = window.api;
@@ -337,6 +337,7 @@ function folderMenu(rel, x, y) {
     items.push({ label: T('Przenieś do…'), action: async () => { const d = await pickFolderModal(T('Przenieś folder „{0}”', { 0: (baseName(rel)) }), [rel]); if (d !== null) await moveItems([rel], d); } });
   }
   items.push('-', { label: T('Pokaż w Eksploratorze'), action: () => rel ? api.reveal(rel) : api.openRoot() });
+  if (!rel) items.push({ label: T('Zmień folder biblioteki…'), action: chooseLibrary });
   if (rel) items.push('-', { label: T('Usuń folder (do Kosza)'), danger: true, action: () => trashItems([rel], true) });
   ctxMenu(x, y, items);
 }
@@ -668,7 +669,7 @@ async function pump() {
       if (f.ext === 'gcode') url = gcodeThumb(buf);
       if (!url) {
         await new Promise((r) => setTimeout(r, 0));
-        const parsed = parseModel(f.ext, buf);
+        const parsed = parseModel(f.ext, buf, parseOpts(f));
         try { storeParsedAnalysis(f, parsed); } catch (e) { console.warn(e); }
         url = renderThumbnail(parsed, 320, slotColors(f, true), thumbSpecFor(f));
       }
@@ -689,7 +690,9 @@ async function pump() {
 // ---------- dane do wyceny (gramy / czas / filament / kolory) ----------
 function statsKey(f) { return `mv.stats3:${f.rel}:${f.mtime}:${f.size}`; }
 const slicerKey = (f) => `mv.slicer2:${f.rel}:${f.mtime}:${f.size}`;
-const colorsKey = (f) => `mv.colors2:${f.rel}:${f.mtime}:${f.size}`;
+const colorsKey = (f) => `mv.colors3:${f.rel}:${f.mtime}:${f.size}${metaOf(f.rel).splitObjects ? '|obj' : ''}`;
+/** Opcje parsowania pliku: „kolory po obiektach” włączone w panelu modelu. */
+const parseOpts = (f) => (metaOf(f.rel).splitObjects && f.ext === '3mf' ? { byObject: true } : {});
 
 function nearestFilament(hex) {
   if (!hex) return null;
@@ -827,7 +830,7 @@ function ensureAnalysis(f) {
         }
       } else if (needSt || needCol) {
         await new Promise((r) => setTimeout(r, 0));
-        const parsed = parseModel(f.ext, buf);
+        const parsed = parseModel(f.ext, buf, parseOpts(f));
         storeParsedAnalysis(f, parsed);
       }
       return true;
@@ -853,6 +856,7 @@ function storeParsedAnalysis(f, parsed) {
       perSlotGrams: info.slice ? info.slice.perSlotGrams : info.perSlotGrams || null,
       perSlotSource: info.slice ? '3MF (slicer)' : info.perSlotGrams ? 'G-code' : null,
       toolChanges: info.toolChanges ?? null,
+      objects: info.objects || null,
     });
   }
 }
@@ -885,7 +889,7 @@ function addToOrder(rels) {
   for (const rel of rels) {
     const ex = order().items.find((i) => i.rel === rel);
     if (ex) ex.qty = (Number(ex.qty) || 0) + 1;
-    else order().items.push({ id: 'i' + (orderSeq++).toString(36), rel, qty: 1 });
+    else order().items.push({ id: 'i' + (orderSeq++).toString(36), rel, qty: 1, copies: copiesOf((metaOf(rel).print || {}).copies) });
   }
   saveSettings();
   updateOrderCount();
@@ -908,11 +912,37 @@ function orderLines() {
       const f = lib && lib.files.find((x) => x.rel === it.rel);
       if (!f) return { it, missing: true, name: baseName(it.rel), grams: 0, minutes: 0, qty: 0, parts: [], filament: null };
       const d = printData(f);
-      return { it, f, name: f.name.replace(/\.[^.]+$/, ''), ...d, qty: Number(it.qty) || 0 };
+      return withCopies({ it, f, name: f.name.replace(/\.[^.]+$/, ''), ...d, qty: Number(it.qty) || 0 }, it.copies);
     }
     const fl = filamentById(it.filamentId) || defaultFilament();
-    return { it, name: it.name || T('Pozycja'), grams: it.grams ?? null, minutes: it.minutes ?? null, filament: fl, filamentSet: !!filamentById(it.filamentId), gramsSrc: 'ręcznie', minutesSrc: 'ręcznie', qty: Number(it.qty) || 0, parts: [{ slot: 0, filament: fl, grams: it.grams ?? null }], multi: false };
+    return withCopies({ it, name: it.name || T('Pozycja'), grams: it.grams ?? null, minutes: it.minutes ?? null, filament: fl, filamentSet: !!filamentById(it.filamentId), gramsSrc: 'ręcznie', minutesSrc: 'ręcznie', qty: Number(it.qty) || 0, parts: [{ slot: 0, filament: fl, grams: it.grams ?? null }], multi: false }, it.copies);
   });
+}
+/**
+ * Wiele sztuk na jednej płycie: gramy, czas i filament jednego wydruku = wartości jednej sztuki × liczba sztuk.
+ * Czas obsługi i energia na start liczą się raz na wydruk (płytę), więc partia wychodzi taniej niż osobne wydruki.
+ * Wartości jednej sztuki zostają w unitGrams / unitMinutes (do wyświetlania i edycji).
+ */
+const qtyTxt = (qty, copies) => ((copies || 1) > 1 ? ` – ${T('{0} × {1} szt.', { 0: qty, 1: copies })}` : qty > 1 ? ` ×${qty}` : '');
+const copiesOf = (v) => Math.max(1, Math.min(9999, Math.round(Number(v) || 1)));
+function withCopies(l, copies) {
+  const c = copiesOf(copies);
+  l.copies = c; l.unitGrams = l.grams; l.unitMinutes = l.minutes;
+  l.pieces = l.qty * c;
+  if (c > 1) {
+    if (l.grams != null) l.grams *= c;
+    if (l.minutes != null) l.minutes *= c;
+    l.parts = l.parts.map((p) => ({ ...p, unitGrams: p.grams, grams: p.grams != null ? p.grams * c : p.grams }));
+    if (l.purgeG) l.purgeG *= c;
+  }
+  return l;
+}
+/** Sprawdzenie partii dla pliku: ile sztuk zmieści się na płycie najlepszej z drukarek. */
+function batchOf(f, copies) { return f && f.viewable ? checkBatch(fileStats(f), copies, myPrinters(), P().arrangeGap ?? 5) : null; }
+function batchWarnText(name, b) {
+  return b.tooTall || !b.capacity
+    ? T('{0}: element nie mieści się na płycie {1}', { 0: name, 1: printerTitle(b.printer) })
+    : T('{0}: na płycie {1} zmieści się {2} szt., a ustawiono {3} – potrzebne płyty: {4}', { 0: name, 1: printerTitle(b.printer), 2: b.capacity, 3: b.copies, 4: b.platesNeeded });
 }
 const lineItem = (l) => ({ parts: l.parts.map((p) => ({ grams: p.grams || 0, filament: p.filament })), minutes: l.minutes || 0, qty: l.qty, plates: l.plates || 1 });
 const lineFilCost = (l) => l.parts.reduce((a, p) => a + (p.filament && p.grams ? p.grams * l.qty / 1000 * p.filament.pricePerKg : 0), 0);
@@ -938,9 +968,10 @@ function renderOrder() {
         : `<input class="cell" data-k="name" value="${esc(l.name)}" spellcheck="false">`}</td>
       <td class="o-fil">${l.multi ? `<span class="mc-chips" data-open title="${esc(l.parts.map((p) => `${p.name}: ${filLabel(p.filament)} (${fmtNum(p.grams || 0, 1)} g)`).join('\n'))}">${l.parts.map((p) => swatch(p.filament)).join('')}<span>${T('{0} kolory', { 0: (l.parts.length) })}</span></span>`
         : `${swatch(l.filament)}<select class="cell" data-k="filamentId" title="${esc(filLabel(l.filament))}">${filamentOptions(l.filamentSet ? l.filament.id : '', true, true)}</select>`}</td>
-      <td class="o-num">${l.multi ? `<span class="ro">${l.grams != null ? fmtNum(l.grams, 0) : '—'}</span>` : `<input class="cell num" data-k="grams" value="${l.gramsSrc === 'ręcznie' && l.grams != null ? fmtNum(l.grams, l.grams % 1 ? 1 : 0) : ''}" placeholder="${l.grams != null ? fmtNum(l.grams, 0) : '—'}">`}${srcBadge(l.gramsSrc)}</td>
-      <td class="o-num"><input class="cell num" data-k="minutes" value="${l.minutesSrc === 'ręcznie' && l.minutes != null ? fmtDurShort(l.minutes) : ''}" placeholder="${l.minutes != null ? fmtDurShort(l.minutes) : 'h:mm'}">${srcBadge(l.minutesSrc)}</td>
+      <td class="o-num">${l.multi ? `<span class="ro">${l.unitGrams != null ? fmtNum(l.unitGrams, 0) : '—'}</span>` : `<input class="cell num" data-k="grams" value="${l.gramsSrc === 'ręcznie' && l.unitGrams != null ? fmtNum(l.unitGrams, l.unitGrams % 1 ? 1 : 0) : ''}" placeholder="${l.unitGrams != null ? fmtNum(l.unitGrams, 0) : '—'}">`}${srcBadge(l.gramsSrc)}</td>
+      <td class="o-num"><input class="cell num" data-k="minutes" value="${l.minutesSrc === 'ręcznie' && l.unitMinutes != null ? fmtDurShort(l.unitMinutes) : ''}" placeholder="${l.unitMinutes != null ? fmtDurShort(l.unitMinutes) : 'h:mm'}">${srcBadge(l.minutesSrc)}</td>
       <td class="o-qty"><input class="cell num" type="number" min="0" step="1" data-k="qty" value="${l.qty}"></td>
+      <td class="o-qty o-copies">${(() => { const b = l.f ? batchOf(l.f, l.copies) : null; const over = b && !b.fits; return `<input class="cell num ${over ? 'over' : ''}" type="number" min="1" step="1" data-k="copies" value="${l.copies}" title="${b ? esc(T('Maksymalnie {0} szt. na płycie {1}', { 0: b.capacity, 1: printerTitle(b.printer) })) : T('Ile sztuk drukujesz naraz na jednej płycie')}">${l.copies > 1 || l.qty > 1 ? `<small class="${over ? 'warn' : ''}">${T('= {0} szt.', { 0: l.pieces })}</small>` : b ? `<small>max ${b.capacity}</small>` : ''}`; })()}</td>
       <td class="o-cost">${fmtMoney(lineCost, c)}</td>
       <td><button class="icon-btn" data-rm title="${T('Usuń z wyceny')}">✕</button></td>
     </tr>`;
@@ -960,11 +991,12 @@ function renderOrder() {
     </div>
     ${lines.length ? `
     <table class="otable">
-      <thead><tr><th></th><th>${T('Pozycja')}</th><th>${T('Filament')}</th><th class="r">${T('Gramy')}</th><th class="r">${T('Czas')}</th><th class="r">${T('Ile razy')}</th><th class="r">${T('Filament')}</th><th></th></tr></thead>
+      <thead><tr><th></th><th>${T('Pozycja')}</th><th>${T('Filament')}</th><th class="r">${T('Gramy')}</th><th class="r">${T('Czas')}</th><th class="r" title="${T('Ile razy drukujesz (osobne wydruki)')}">${T('Wydruki')}</th><th class="r" title="${T('Ile sztuk drukujesz naraz na jednej płycie')}">${T('Szt. na płycie')}</th><th class="r">${T('Filament')}</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><td></td><td>${T('Razem')}</td><td></td><td class="r">${fmtNum(r.grams, 0)} g</td><td class="r">${fmtDuration(r.minutes)}</td><td class="r">${r.prints}</td><td class="r">${fmtMoney(r.filament, c)}</td><td></td></tr></tfoot>
+      <tfoot><tr><td></td><td>${T('Razem')}</td><td></td><td class="r">${fmtNum(r.grams, 0)} g</td><td class="r">${fmtDuration(r.minutes)}</td><td class="r">${r.prints}</td><td class="r">${fmtNum(lines.reduce((a, l) => a + (l.missing ? 0 : l.pieces), 0), 0)}</td><td class="r">${fmtMoney(r.filament, c)}</td><td></td></tr></tfoot>
     </table>
     ${stockWarnings(r.byFil.map((b) => ({ filament: b.filament, grams: b.grams })))}
+    ${whereList(r.byFil.map((b) => ({ filament: b.filament, grams: b.grams })))}
     ${fitWarnings(lines)}
     <div class="legend"><span class="src">⚙</span> ${T('dane ze slicera (G-code / 3MF) ·')} <span class="src est">~</span> ${T('szacunek z objętości modelu · puste pole = wartość automatyczna, wpisz liczbę, aby nadpisać')}</div>
     <div class="summary">
@@ -985,6 +1017,13 @@ function renderOrder() {
   const sv = $('#oSave'); if (sv) sv.onclick = () => saveOrderToHistory(lines, r);
   $('#oPdf').onclick = () => offerFromCurrentOrder();
   $('#oDeadline').onchange = (e) => { order().deadline = e.target.value || null; saveSettings(); };
+  el.querySelectorAll('[data-split]').forEach((b) => b.onclick = () => {
+    const it = order().items.find((i) => i.id === b.dataset.split); if (!it) return;
+    const prev = { qty: it.qty, copies: it.copies };
+    it.qty = +b.dataset.runs; it.copies = +b.dataset.per;
+    saveSettings(); updateOrderCount(); renderOrder();
+    toast(T('Rozłożono: {0} × {1} szt. (razem {2} szt.)', { 0: it.qty, 1: it.copies, 2: it.qty * it.copies }), false, { label: T('Cofnij'), fn: () => { Object.assign(it, prev); saveSettings(); updateOrderCount(); renderOrder(); } });
+  });
   $('#oClient').onchange = async (e) => {
     if (e.target.value === '__new') { const c = await clientModal(); order().clientId = c && c !== 'deleted' ? c.id : order().clientId; }
     else order().clientId = e.target.value || null;
@@ -1003,6 +1042,7 @@ function renderOrder() {
         const k = inp.dataset.k;
         let v = inp.value.trim();
         if (k === 'qty') { it.qty = Math.max(0, parseInt(v, 10) || 0); saveSettings(); updateOrderCount(); return renderOrder(); }
+        if (k === 'copies') { it.copies = copiesOf(v); saveSettings(); return renderOrder(); }
         if (k === 'name') { it.name = v || T('Pozycja'); saveSettings(); return; }
         const val = k === 'grams' ? (v === '' ? null : parseFloat(v.replace(',', '.'))) : k === 'minutes' ? (v === '' ? null : parseDuration(v)) : (v || null);
         if ((k === 'grams' || k === 'minutes') && v !== '' && !Number.isFinite(val)) { toast(T('Nieprawidłowa wartość'), true); return renderOrder(); }
@@ -1026,7 +1066,7 @@ async function setPrintMeta(rel, patch) {
 function orderSummaryText(lines, r) {
   const c = cur(), p = P();
   const out = [T('Wycena{0}', { 0: (order().name ? ': ' + order().name : '') }), ''];
-  for (const l of lines) if (!l.missing && l.qty > 0) out.push(`• ${l.name}${l.qty > 1 ? ` ×${l.qty}` : ''} — ${fmtNum(l.grams || 0, 0)} g, ${fmtDuration(l.minutes)} (${l.parts.map((p) => filLabel(p.filament)).filter((v, i, a) => a.indexOf(v) === i).join(' + ')})`);
+  for (const l of lines) if (!l.missing && l.qty > 0) out.push(`• ${l.name}${qtyTxt(l.qty, l.copies)} — ${fmtNum(l.grams || 0, 0)} g, ${fmtDuration(l.minutes)} (${l.parts.map((p) => filLabel(p.filament)).filter((v, i, a) => a.indexOf(v) === i).join(' + ')})`);
   out.push('', T('Filament: {0} ({1} g)', { 0: (fmtMoney(r.filament, c)), 1: (fmtNum(r.grams, 0)) }), T('Prąd: {0} ({1} kWh)', { 0: (fmtMoney(r.energy, c)), 1: (fmtNum(r.kWh, 2)) }),
     T('Eksploatacja drukarki: {0} ({1} h)', { 0: (fmtMoney(r.wear, c)), 1: (fmtNum(r.hours, 2)) }), T('Mój czas: {0} ({1} h)', { 0: (fmtMoney(r.labor, c)), 1: (fmtNum(r.laborH, 2)) }),
     T('Bufor na awarie: {0}', { 0: (fmtMoney(r.buffer, c)) }), T('Koszt: {0}', { 0: (fmtMoney(r.cost, c)) }));
@@ -1094,8 +1134,10 @@ function fitWarnings(lines) {
     if (fit && !fit.fits) msgs.push(['⤢', T('{0}: większy niż obszar roboczy drukarki {1} ({2})', { 0: l.name, 1: fit.best.printer.name, 2: overTxt(fit.best.over) })]);
     const ci = colorIssue(l.f);
     if (ci) msgs.push(['◐', `${l.name} – ${ci}`]);
+    const b = l.copies > 1 ? batchOf(l.f, l.copies) : null;
+    if (b && !b.fits) msgs.push(['▦', batchWarnText(l.name, b), l.it.id, b]);
   }
-  return msgs.length ? `<div class="stockwarn">${msgs.map(([ico, m]) => `<div>${ico} ${esc(m)}</div>`).join('')}</div>` : '';
+  return msgs.length ? `<div class="stockwarn">${msgs.map(([ico, m, id, b]) => { const sp = b && b.capacity > 0 ? splitBatch(b.copies * (lines.find((x) => x.it.id === id)?.qty || 1), b.capacity) : null; return `<div>${ico} ${esc(m)}${sp ? ` <button class="toast-btn" data-split="${esc(id)}" data-runs="${sp.runs}" data-per="${sp.perRun}">${T('Rozłóż: {0} × {1} szt.', { 0: sp.runs, 1: sp.perRun })}</button>` : ''}</div>`; }).join('')}</div>` : '';
 }
 function plateTooBig(f, pl) {
   const fit = fitOf(f);
@@ -1169,22 +1211,129 @@ async function setStatus(rels, status) {
   renderSidebar(); renderGrid(); renderDetail();
 }
 
+// ---------- miejsce szpul w magazynie (poziomy definiuje użytkownik) ----------
+/** Poziomy układu magazynu, np. Szafa → Regał → Pozycja albo Komoda → Szuflada. */
+function locLevels() {
+  if (!Array.isArray(S.stock.locationLevels)) S.stock.locationLevels = [];
+  return S.stock.locationLevels;
+}
+const LOC_PRESETS = () => [
+  [T('Szafa'), T('Regał'), T('Pozycja')],
+  [T('Komoda'), T('Szuflada')],
+  [T('Regał'), T('Półka')],
+  [T('Pudełko')],
+];
+const locId = () => 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+/** „Szafa 1 · Regał 3 · Pozycja 5” – tylko wypełnione poziomy, w kolejności układu. */
+function locText(fl) {
+  const loc = (fl && fl.location) || {};
+  return locLevels().filter((l) => String(loc[l.id] || '').trim()).map((l) => `${l.name} ${String(loc[l.id]).trim()}`).join(' · ');
+}
+/** Wartości już użyte na danym poziomie – podpowiedzi przy wpisywaniu. */
+function locValues(levelId) {
+  const set = new Set();
+  for (const fl of S.filaments) { const v = fl.location && String(fl.location[levelId] || '').trim(); if (v) set.add(v); }
+  return [...set].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+function setLevels(names) {
+  S.stock.locationLevels = names.map((name) => ({ id: locId(), name }));
+  saveSettings();
+}
+function locationModal(fl) {
+  const levels = locLevels();
+  if (!levels.length) return toast(T('Najpierw ustaw układ magazynu (poniżej szpul)'), true);
+  const loc = fl.location || {};
+  return modal(`<h3>${T('Gdzie leży: {0}', { 0: esc(filLabel(fl)) })}</h3>
+    <div class="loc-form">${levels.map((l, i) => `<label class="fld-col"><span>${esc(l.name)}</span><input class="field" data-lv="${esc(l.id)}" list="locDl${i}" value="${esc(loc[l.id] || '')}" spellcheck="false" maxlength="40"><datalist id="locDl${i}">${locValues(l.id).map((v) => `<option value="${esc(v)}">`).join('')}</datalist></label>`).join('')}</div>
+    <div class="btns"><button class="btn" id="lcClear">${T('Wyczyść')}</button><span style="flex:1"></span><button class="btn" id="mNo">${T('Anuluj')}</button><button class="btn primary" id="mOk">${T('Zapisz')}</button></div>`, (box, close) => {
+    const inputs = [...box.querySelectorAll('[data-lv]')];
+    inputs[0].focus(); inputs[0].select();
+    const save = () => {
+      const next = {};
+      for (const i of inputs) { const v = i.value.trim(); if (v) next[i.dataset.lv] = v; }
+      if (Object.keys(next).length) fl.location = next; else delete fl.location;
+      saveSettings(); close(true); renderStock();
+    };
+    inputs.forEach((i, k) => { i.onkeydown = (e) => { if (e.key === 'Enter') { if (k < inputs.length - 1) inputs[k + 1].focus(); else save(); } }; });
+    box.querySelector('#lcClear').onclick = () => inputs.forEach((i) => { i.value = ''; });
+    box.querySelector('#mNo').onclick = () => close(false);
+    box.querySelector('#mOk').onclick = save;
+  });
+}
+/** Edytor układu magazynu: nazwy poziomów, kolejność, dodawanie i usuwanie. */
+function locLayoutHtml() {
+  const levels = locLevels();
+  return `<div class="stock-settings loc-layout">
+    <div class="label" style="margin-top:6px">${T('Układ magazynu')}</div>
+    <p class="hint" style="margin-top:0">${T('Nazwij poziomy tak, jak trzymasz filament – np. Szafa → Regał → Pozycja albo Komoda → Szuflada. Potem przy każdej szpuli wpiszesz numery lub nazwy w przycisku „Miejsce…”.')}</p>
+    ${levels.length ? `<div class="loc-levels">${levels.map((l, i) => `<div class="loc-lv" data-i="${i}">
+        <span class="loc-n">${i + 1}.</span><input class="field" data-name value="${esc(l.name)}" maxlength="24" spellcheck="false">
+        <button class="icon-btn" data-up title="${T('Wyżej')}" ${i ? '' : 'disabled'}>↑</button><button class="icon-btn" data-down title="${T('Niżej')}" ${i < levels.length - 1 ? '' : 'disabled'}>↓</button><button class="icon-btn" data-del title="${T('Usuń poziom')}">✕</button>
+        ${i < levels.length - 1 ? '<span class="loc-arrow">→</span>' : ''}</div>`).join('')}</div>` : `<div class="loc-presets"><span class="hint" style="margin:0">${T('Gotowe układy:')}</span>${LOC_PRESETS().map((p, i) => `<button class="btn" data-preset="${i}">${esc(p.join(' → '))}</button>`).join('')}</div>`}
+    ${levels.length < 6 ? `<div class="loc-add"><input class="field" id="locNew" placeholder="${T('Nowy poziom, np. Półka')}" maxlength="24" spellcheck="false"><button class="btn" id="locAdd">${T('Dodaj poziom')}</button></div>` : ''}
+  </div>`;
+}
+function bindLocLayout(el) {
+  const levels = locLevels();
+  const redraw = () => { saveSettings(); renderStock(); };
+  el.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { setLevels(LOC_PRESETS()[+b.dataset.preset]); renderStock(); });
+  el.querySelectorAll('.loc-lv').forEach((row) => {
+    const i = +row.dataset.i;
+    row.querySelector('[data-name]').onchange = (e) => { const v = e.target.value.trim(); if (v) { levels[i].name = v; redraw(); } else e.target.value = levels[i].name; };
+    row.querySelector('[data-up]').onclick = () => { [levels[i - 1], levels[i]] = [levels[i], levels[i - 1]]; redraw(); };
+    row.querySelector('[data-down]').onclick = () => { [levels[i + 1], levels[i]] = [levels[i], levels[i + 1]]; redraw(); };
+    row.querySelector('[data-del]').onclick = async () => {
+      const used = S.filaments.filter((fl) => fl.location && fl.location[levels[i].id]).length;
+      if (used && !(await confirmModal(T('Usunąć poziom „{0}”?', { 0: levels[i].name }), esc(T('Liczba szpul, z których znikną wpisy tego poziomu: {0}', { 0: used }))))) return;
+      const id = levels[i].id;
+      levels.splice(i, 1);
+      for (const fl of S.filaments) if (fl.location) { delete fl.location[id]; if (!Object.keys(fl.location).length) delete fl.location; }
+      redraw();
+    };
+  });
+  const add = el.querySelector('#locAdd');
+  if (add) {
+    const inp = el.querySelector('#locNew');
+    const go = () => { const v = inp.value.trim(); if (!v) return inp.focus(); levels.push({ id: locId(), name: v }); redraw(); };
+    add.onclick = go;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  }
+}
+/** Lista „skąd wziąć” dla filamentów potrzebnych do wyceny / modelu. */
+function whereList(list) {
+  const seen = new Set(), rows = [];
+  for (const x of list) {
+    const fl = x.filament;
+    if (!fl || seen.has(fl.id) || !(x.grams > 0)) continue;
+    seen.add(fl.id);
+    const t = locText(fl);
+    if (t) rows.push(`<div>${swatch(fl)}${esc(filLabel(fl))} <span class="where-loc">📍 ${esc(t)}</span></div>`);
+  }
+  return rows.length ? `<div class="wherelist"><div class="label" style="margin:0 0 4px">${T('Skąd wziąć filament')}</div>${rows.join('')}</div>` : '';
+}
+let stockQuery = '';
 function renderStock() {
   const el = $('#stock');
   const c = cur();
   const value = S.filaments.reduce((a, fl) => a + (tracked(fl) ? Math.max(0, fl.remaining) / 1000 * fl.pricePerKg : 0), 0);
-  const cards = S.filaments.map((fl) => {
+  const q = stockQuery.trim().toLowerCase();
+  const shown = S.filaments.filter((fl) => !q || [fl.name, fl.color, fl.type, locText(fl)].join(' ').toLowerCase().includes(q));
+  const hasLevels = locLevels().length > 0;
+  const cards = shown.map((fl) => {
     const t = tracked(fl);
+    const lt = locText(fl);
+    const locLine = hasLevels ? `<div class="sp-loc ${lt ? '' : 'none'}" data-a="loc" title="${T('Zmień miejsce')}">📍 ${lt ? esc(lt) : T('miejsce nieustalone')}</div>` : '';
     const pct = t ? Math.max(0, Math.min(100, fl.remaining / (fl.spoolWeight || 1000) * 100)) : 0;
     const low = t && fl.remaining < S.stock.lowThreshold;
     return `<div class="spool ${low ? 'low' : ''}" data-id="${esc(fl.id)}">
       <div class="spool-top"><span class="disc" style="background:${esc(fl.hex || '#888')}"></span>
         <div><div class="sp-name">${esc(fl.name)}</div><div class="sp-sub">${esc(fl.color)} · ${esc(fl.type || '')} · ${fmtNum(fl.pricePerKg)} ${esc(c)}/kg</div></div></div>
+      ${locLine}
       ${t ? `<div class="bar"><i style="width:${pct}%"></i></div>
         <div class="sp-nums"><b>${fmtNum(fl.remaining, 0)} g</b><span>${T('z {0} g', { 0: fmtNum(fl.spoolWeight || 1000, 0) })} · ${fmtMoney(Math.max(0, fl.remaining) / 1000 * fl.pricePerKg, c)}</span></div>
         ${low ? `<div class="sp-low">${T('Kończy się — poniżej {0} g', { 0: (fmtNum(S.stock.lowThreshold, 0)) })}</div>` : ''}
-        <div class="sp-btns"><button class="btn" data-a="add">${T('+1 szpula')}</button><button class="btn" data-a="set">${T('Ustaw stan…')}</button><button class="icon-btn" data-a="untrack" title="${T('Przestań śledzić')}">✕</button></div>`
-      : `<div class="sp-untracked">${T('Stan nie jest śledzony')}</div><div class="sp-btns"><button class="btn primary" data-a="set">${T('Ustaw stan…')}</button><button class="btn" data-a="full">${T('Pełna szpula')}</button></div>`}
+        <div class="sp-btns"><button class="btn" data-a="add">${T('+1 szpula')}</button><button class="btn" data-a="set">${T('Ustaw stan…')}</button>${hasLevels ? `<button class="btn" data-a="loc">${T('Miejsce…')}</button>` : ''}<button class="icon-btn" data-a="untrack" title="${T('Przestań śledzić')}">✕</button></div>`
+      : `<div class="sp-untracked">${T('Stan nie jest śledzony')}</div><div class="sp-btns"><button class="btn primary" data-a="set">${T('Ustaw stan…')}</button><button class="btn" data-a="full">${T('Pełna szpula')}</button>${hasLevels ? `<button class="btn" data-a="loc">${T('Miejsce…')}</button>` : ''}</div>`}
     </div>`;
   }).join('');
   const logRows = S.stockLog.slice(0, 60).map((l) => `<tr class="${l.reverted ? 'reverted' : ''}">
@@ -1193,8 +1342,10 @@ function renderStock() {
       <td class="r">${l.reverted ? `<small>${T('cofnięte')}</small>` : `<button class="btn" data-undo="${esc(l.id)}">${T('Cofnij')}</button>`}</td></tr>`).join('');
   el.innerHTML = `
     <div class="order-head"><div class="vtitle">${T('Magazyn filamentów')}</div><span class="vsub">${T('wartość na stanie:')} <b>${fmtMoney(value, c)}</b></span><span style="flex:1"></span>
+      <input class="field st-search" id="stSearch" type="search" placeholder="${T('Szukaj: nazwa, kolor, miejsce…')}" value="${esc(stockQuery)}" spellcheck="false">
       <button class="btn" id="stEdit">${T('Edytuj filamenty…')}</button></div>
-    <div class="spools">${cards}</div>
+    <div class="spools">${cards || `<div class="muted-note">${T('Brak szpul pasujących do wyszukiwania.')}</div>`}</div>
+    ${locLayoutHtml()}
     <div class="stock-settings">
       <label class="check"><input type="checkbox" id="stModel" ${S.stock.onModelPrinted ? 'checked' : ''}> ${T('Odejmuj filament, gdy oznaczę model jako „Wydrukowane”')}</label>
       <label class="check">${T('Dla zamówień odejmuj filament przy statusie')}
@@ -1205,6 +1356,9 @@ function renderStock() {
     <div class="label">${T('Historia zużycia')}</div>
     ${logRows ? `<table class="otable log"><thead><tr><th>${T('Data')}</th><th>${T('Za co')}</th><th>${T('Filament')}</th><th></th></tr></thead><tbody>${logRows}</tbody></table>` : `<div class="muted-note">${T('Brak wpisów. Zużycie pojawi się po oznaczeniu modelu jako wydrukowany albo zmianie statusu zamówienia.')}</div>`}`;
   $('#stEdit').onclick = () => openSettings('filaments');
+  const sq = $('#stSearch');
+  sq.oninput = () => { stockQuery = sq.value; const pos = sq.selectionStart; renderStock(); const n = $('#stSearch'); n.focus(); n.setSelectionRange(pos, pos); };
+  bindLocLayout(el);
   $('#stModel').onchange = (e) => { S.stock.onModelPrinted = e.target.checked; saveSettings(); };
   $('#stOrder').onchange = (e) => { S.stock.onOrderStatus = e.target.value; saveSettings(); };
   $('#stLow').onchange = (e) => { S.stock.lowThreshold = Math.max(0, parseFloat(e.target.value) || 0); saveSettings(); updateStockCount(); renderStock(); };
@@ -1212,6 +1366,7 @@ function renderStock() {
     const fl = filamentById(card.dataset.id);
     card.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
       const a = b.dataset.a;
+      if (a === 'loc') return locationModal(fl);
       if (a === 'add') fl.remaining = Number(fl.remaining) + (fl.spoolWeight || 1000);
       if (a === 'full') fl.remaining = fl.spoolWeight || 1000;
       if (a === 'untrack') fl.remaining = null;
@@ -1245,7 +1400,7 @@ function saveOrderToHistory(lines, r) {
   const o = {
     id: 'o' + Date.now().toString(36), ...no, name: order().name || T('Zamówienie {0}', { 0: (no.no) }), createdAt: Date.now(), status: 'quoted', statusAt: { quoted: Date.now() },
     clientId: order().clientId || null, clientName: (clientById(order().clientId) || {}).name || null, deadline: isDay(order().deadline) ? order().deadline : null,
-    items: valid.map((l) => ({ rel: l.it.rel || null, name: l.name, qty: l.qty, minutes: l.minutes || 0, plates: l.plates || 1,
+    items: valid.map((l) => ({ rel: l.it.rel || null, name: l.name, qty: l.qty, copies: l.copies, minutes: l.minutes || 0, plates: l.plates || 1,
       parts: l.parts.map((p) => ({ name: p.name || '', filamentId: p.filament ? p.filament.id : null, label: filLabel(p.filament), hex: p.filament ? p.filament.hex : null, grams: p.grams || 0, pricePerKg: p.filament ? p.filament.pricePerKg : 0 })) })),
     totals: { cost: r.cost, price: r.price, grams: r.grams, minutes: r.minutes, prints: r.prints, filament: r.filament, energy: r.energy, wear: r.wear, labor: r.labor, buffer: r.buffer },
     agreedPrice: null, consumedLog: null, note: '',
@@ -1282,7 +1437,7 @@ function updateOrdersCount() { const el = $('#ordersCount'); if (el && S) el.tex
 function orderToText(o) {
   const c = cur();
   const out = [T('Zamówienie {0}: {1}', { 0: (o.no), 1: (o.name) }), ''];
-  for (const it of o.items) out.push(`• ${it.name}${it.qty > 1 ? ` ×${it.qty}` : ''} — ${fmtNum(it.parts.reduce((a, p) => a + p.grams, 0), 0)} g, ${fmtDuration(it.minutes)} (${[...new Set(it.parts.map((p) => p.label))].join(' + ')})`);
+  for (const it of o.items) out.push(`• ${it.name}${qtyTxt(it.qty, it.copies)} — ${fmtNum(it.parts.reduce((a, p) => a + p.grams, 0), 0)} g, ${fmtDuration(it.minutes)} (${[...new Set(it.parts.map((p) => p.label))].join(' + ')})`);
   out.push('', T('Koszt: {0}', { 0: (fmtMoney(o.totals.cost, c)) }), T('Cena: {0}', { 0: (fmtMoney(finalPrice(o), c)) }));
   return out.join('\n');
 }
@@ -1309,7 +1464,7 @@ function renderOrders() {
       <td><select class="cell status-sel ${o.status}" data-k="status">${Object.entries(ORDER_STATUS).map(([k, v]) => `<option value="${k}" ${k === o.status ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td class="r nowrap"><button class="icon-btn" data-pdf title="${T('Oferta PDF')}">⎙</button><button class="icon-btn" data-load title="${T('Wczytaj do wyceny')}">↺</button><button class="icon-btn" data-copy title="${T('Kopiuj podsumowanie')}">⧉</button><button class="icon-btn" data-del title="${T('Usuń')}">✕</button></td>
     </tr>${open ? `<tr class="ord-detail"><td></td><td colspan="7">
-      ${o.items.map((it) => `<div class="od-item"><b>${esc(it.name)}</b>${it.qty > 1 ? ` ×${it.qty}` : ''} <span class="mono small">${fmtDuration(it.minutes)}</span>
+      ${o.items.map((it) => `<div class="od-item"><b>${esc(it.name)}</b>${esc(qtyTxt(it.qty, it.copies))} <span class="mono small">${fmtDuration(it.minutes)}</span>
         <span class="od-parts">${it.parts.map((p) => `<span>${swatch({ hex: p.hex })}${esc(p.label)} ${fmtNum(p.grams, 1)} g</span>`).join('')}</span></div>`).join('')}
       <div class="od-meta">${Object.entries(o.statusAt || {}).map(([k, t]) => `${ORDER_STATUS[k]}: ${fmtDate(t)}`).join(' · ')}${o.consumedLog && o.consumedLog !== 'none' ? T(' · filament odjęty z magazynu') : ''}</div>
       <textarea class="notes" data-k="note" placeholder="${T('Notatka do zamówienia (klient, termin, adres wysyłki…)')}">${esc(o.note || '')}</textarea>
@@ -1350,8 +1505,8 @@ function renderOrders() {
     tr.querySelector('[data-pdf]').onclick = () => offerFromOrder(o);
     tr.querySelector('[data-load]').onclick = () => {
       S.order = { name: o.name, clientId: o.clientId || null, items: o.items.map((it) => it.rel && lib.files.some((f) => f.rel === it.rel)
-        ? { id: 'i' + (orderSeq++).toString(36), rel: it.rel, qty: it.qty }
-        : { id: 'i' + (orderSeq++).toString(36), name: it.name, qty: it.qty, grams: it.parts.reduce((a, p) => a + p.grams, 0), minutes: it.minutes, filamentId: it.parts[0]?.filamentId || null }) };
+        ? { id: 'i' + (orderSeq++).toString(36), rel: it.rel, qty: it.qty, copies: it.copies || 1 }
+        : { id: 'i' + (orderSeq++).toString(36), name: it.name, qty: it.qty, copies: it.copies || 1, grams: it.parts.reduce((a, p) => a + p.grams, 0) / (it.copies || 1), minutes: it.minutes / (it.copies || 1), filamentId: it.parts[0]?.filamentId || null }) };
       saveSettings(); updateOrderCount(); setView({ special: 'order' });
       toast(T('Wczytano {0} do wyceny', { 0: (o.no) }));
     };
@@ -1412,7 +1567,7 @@ function openMenuItems(rels, includeDefault = true) {
 
 // ---------- miniatury: widok ----------
 const thumbSpecFor = (f) => metaOf(f.rel).thumbView || { dir: VIEW_PRESETS[S.thumbs.preset] || VIEW_PRESETS.iso };
-const thumbKeyFor = (f) => `${thumbVer()}|${metaOf(f.rel).thumbView ? JSON.stringify(metaOf(f.rel).thumbView).slice(0, 80) : S.thumbs.preset}`;
+const thumbKeyFor = (f) => `${thumbVer()}|${metaOf(f.rel).thumbView ? JSON.stringify(metaOf(f.rel).thumbView).slice(0, 80) : S.thumbs.preset}${metaOf(f.rel).splitObjects ? '|obj' : ''}`;
 async function snapThumbFromView(rel) {
   const spec = viewer && viewer.getViewSpec ? viewer.getViewSpec() : null;
   if (!spec) return toast(T('Najpierw otwórz podgląd 3D'), true);
@@ -1572,7 +1727,7 @@ async function buildOfferHtml({ no, name, client, items, total, cost, createdAt 
       ${items.map((it, i) => `<tr><td class="th">${thumbsHtml[i] ? `<img src="${thumbsHtml[i]}">` : '<div></div>'}</td>
         <td class="nm"><b>${e(it.name)}</b><small>${it.plates > 1 ? T('{0} płyty · ', { 0: (it.plates) }) : ''}${fmtNum(it.parts.reduce((a, p) => a + (p.grams || 0), 0), 0)} g · ${fmtDuration(it.minutes)}</small></td>
         <td>${[...new Set(it.parts.map((p) => p.filament ? `${p.filament.type || ''} ${p.filament.color}`.trim() : ''))].filter(Boolean).map(e).join(', ')}</td>
-        <td class="r">${T('{0} szt.', { 0: (it.qty) })}</td>${b.showItemPrices ? `<td class="r">${fmtMoney(prices[i], c)}</td>` : ''}</tr>`).join('')}
+        <td class="r">${T('{0} szt.', { 0: (it.qty * (it.copies || 1)) })}</td>${b.showItemPrices ? `<td class="r">${fmtMoney(prices[i], c)}</td>` : ''}</tr>`).join('')}
     </tbody></table>
     <div class="sum"><div><span>${T('Razem')}</span><span>${fmtMoney(total, c)}</span></div></div>
     ${b.bank ? `<div class="notes">${T('Płatność: {0}', { 0: (e(b.bank)) })}</div>` : ''}
@@ -1583,13 +1738,13 @@ async function offerFromCurrentOrder() {
   const lines = orderLines().filter((l) => !l.missing && l.qty > 0);
   if (!lines.length) return toast(T('Wycena jest pusta'), true);
   const r = priceItems(lines.map(lineItem), P());
-  const html = await buildOfferHtml({ no: null, name: order().name, client: clientById(order().clientId), items: lines.map((l) => ({ rel: l.f ? l.f.rel : null, name: l.name, qty: l.qty, minutes: l.minutes || 0, plates: l.plates || 1, parts: l.parts.map((p) => ({ grams: p.grams || 0, filament: p.filament })) })), total: P().margin > 0 || P().roundTo > 0 ? r.price : r.cost, cost: r.cost });
+  const html = await buildOfferHtml({ no: null, name: order().name, client: clientById(order().clientId), items: lines.map((l) => ({ rel: l.f ? l.f.rel : null, name: l.name, qty: l.qty, copies: l.copies, minutes: l.minutes || 0, plates: l.plates || 1, parts: l.parts.map((p) => ({ grams: p.grams || 0, filament: p.filament })) })), total: P().margin > 0 || P().roundTo > 0 ? r.price : r.cost, cost: r.cost });
   const p = await safe(() => api.savePdf(html, T('Oferta - {0}.pdf', { 0: ((order().name || T('wycena')).replace(/[\\/:*?"<>|]/g, '_')) })));
   if (p) toast(T('Zapisano ofertę PDF'));
 }
 async function offerFromOrder(o) {
   const html = await buildOfferHtml({ no: o.no, name: o.name, client: clientById(o.clientId) || (o.clientName ? { name: o.clientName } : null), createdAt: o.createdAt,
-    items: o.items.map((it) => ({ rel: it.rel && lib && lib.files.some((f) => f.rel === it.rel) ? it.rel : null, name: it.name, qty: it.qty, minutes: it.minutes, plates: it.plates || 1, parts: it.parts.map((p) => ({ grams: p.grams, filament: filamentById(p.filamentId) || { id: p.filamentId, pricePerKg: p.pricePerKg, color: p.label, type: '' } })) })),
+    items: o.items.map((it) => ({ rel: it.rel && lib && lib.files.some((f) => f.rel === it.rel) ? it.rel : null, name: it.name, qty: it.qty, copies: it.copies || 1, minutes: it.minutes, plates: it.plates || 1, parts: it.parts.map((p) => ({ grams: p.grams, filament: filamentById(p.filamentId) || { id: p.filamentId, pricePerKg: p.pricePerKg, color: p.label, type: '' } })) })),
     total: finalPrice(o), cost: o.totals.cost });
   const p = await safe(() => api.savePdf(html, T('Oferta {0} - {1}.pdf', { 0: (o.no.replace('/', '-')), 1: (o.name.replace(/[\\/:*?"<>|]/g, '_')) })));
   if (p) toast(T('Zapisano ofertę PDF'));
@@ -1727,7 +1882,7 @@ function renderUpdateBanner() {
   const b = $('#updBanner');
   if (!updateState || updateState.state === 'none' || updateState.state === 'error') { b.hidden = true; return; }
   b.hidden = false;
-  if (updateState.state === 'available') b.innerHTML = `${T('Dostępna nowa wersja {0}', { 0: (esc(updateState.version)) })} <button class="toast-btn" id="updGo">${T('Pobierz')}</button><button class="icon-btn" id="updX">✕</button>`;
+  if (updateState.state === 'available') b.innerHTML = `${T('Dostępna nowa wersja {0}', { 0: (esc(updateState.version)) })} <button class="toast-btn" id="updGo">${updateState.manual ? T('Pobierz ze strony') : T('Pobierz')}</button><button class="icon-btn" id="updX">✕</button>`;
   if (updateState.state === 'progress') b.innerHTML = T('Pobieranie aktualizacji… {0}%', { 0: (updateState.percent) });
   if (updateState.state === 'downloaded') b.innerHTML = `${T('Aktualizacja {0} gotowa', { 0: (esc(updateState.version)) })} <button class="toast-btn" id="updInst">${T('Uruchom ponownie i zainstaluj')}</button>`;
   const g = $('#updGo'); if (g) g.onclick = () => api.updateDownload();
@@ -1982,7 +2137,7 @@ function tabNotify(body) {
 function openSettings(tab = 'appearance') {
   return modal(`<div class="settings">
     <div class="s-head"><h3>${T('Ustawienia')}</h3>
-      <div class="tabs"><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button><button data-tab="about">${T('O programie')}</button></div></div>
+      <div class="tabs"><button data-tab="library">${T('Biblioteka')}</button><button data-tab="appearance">${T('Wygląd')}</button><button data-tab="pricing">${T('Wycena')}</button><button data-tab="filaments">${T('Filamenty')}</button><button data-tab="printers">${T('Drukarki')}</button><button data-tab="slicers">${T('Slicery')}</button><button data-tab="notify">${T('Powiadomienia')}</button><button data-tab="inbox">${T('Pobrane')}</button><button data-tab="business">${T('Oferta')}</button><button data-tab="backup">${T('Kopia')}</button><button data-tab="about">${T('O programie')}</button></div></div>
     <div class="s-body" id="sBody"></div>
     <div class="btns"><button class="btn" id="sReset">${T('Przywróć domyślne')}</button><span style="flex:1"></span><button class="btn primary" id="sClose">${T('Gotowe')}</button></div>
   </div>`, (box, close) => {
@@ -1992,7 +2147,7 @@ function openSettings(tab = 'appearance') {
     const show = (t) => {
       current = t;
       box.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
-      ({ appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, about: tabAbout })[t](body);
+      ({ library: tabLibrary, appearance: tabAppearance, pricing: tabPricing, filaments: tabFilaments, printers: tabPrinters, slicers: tabSlicers, notify: tabNotify, inbox: tabInbox, business: tabBusiness, backup: tabBackup, about: tabAbout })[t](body);
       box.querySelector('#sReset').hidden = !['appearance', 'pricing', 'filaments'].includes(t);
     };
     box.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => show(b.dataset.tab));
@@ -2230,7 +2385,9 @@ function tabPrinters(body) {
       <p class="hint">${T('System wielomateriałowy (AMS, MMU, CFS…) określa, ile kolorów drukarka zmieni sama. Modele z większą liczbą kolorów dostaną ostrzeżenie.')}</p>
       ${printersEditorHtml()}
       <p class="hint">${T('Wymiary z biblioteki pochodzą ze specyfikacji producentów. Jeśli Twoja drukarka ma inny stół (np. po modyfikacji), popraw liczby w tabeli.')}</p>
-      <label class="check"><input type="checkbox" id="pVol" ${S.appearance.showBuildVolume ? 'checked' : ''}> ${T('Pokazuj obrys obszaru roboczego w podglądzie 3D')}</label>`;
+      <label class="check"><input type="checkbox" id="pVol" ${S.appearance.showBuildVolume ? 'checked' : ''}> ${T('Pokazuj obrys obszaru roboczego w podglądzie 3D')}</label>
+      <div class="fields"><label class="fld"><span>${T('Odstęp między sztukami przy liczeniu, ile zmieści się na płycie')}</span><span class="inp"><input type="number" id="pGap" min="0" max="50" step="0.5" value="${P().arrangeGap ?? 5}"><em>mm</em></span></label></div>`;
+    body.querySelector('#pGap').onchange = (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v) && v >= 0 && v <= 50) { P().arrangeGap = v; printersChanged(); } else e.target.value = P().arrangeGap ?? 5; };
     bindPrintersEditor(body, (kind) => { printersChanged(); if (kind !== 'value') draw(); });
     body.querySelector('#pVol').onchange = (e) => { S.appearance.showBuildVolume = e.target.checked; saveSettings(); const f = lib && lib.files.find((x) => x.rel === focused); if (f) applyBuildVolume(f); };
   };
@@ -2331,11 +2488,11 @@ async function tabAbout(body) {
     <button class="btn" id="abOnb">${T('Uruchom kreator konfiguracji ponownie')}</button>
     <div class="label">${T('Aktualizacje')}</div>
     ${v.updater ? `<label class="check"><input type="checkbox" id="upAuto" ${S.updates.auto ? 'checked' : ''}> ${T('Sprawdzaj aktualizacje przy starcie')}</label>
-      <button class="btn" id="upNow">${T('Sprawdź teraz')}</button> <span class="vsub" id="upMsg"></span>`
-      : `<p class="hint">${T('{0} Nowe wersje znajdziesz na GitHubie w zakładce Releases.', { 0: (v.portable ? T('To wersja przenośna (ZIP) – aktualizacje automatyczne działają w wersji instalowanej.') : T('Aktualizacje automatyczne działają w zainstalowanej wersji na Windows.')) })}</p>`}`;
+      <button class="btn" id="upNow">${T('Sprawdź teraz')}</button> <span class="vsub" id="upMsg"></span>${v.mode === 'manual' ? `<p class="hint">${T('W tej wersji aplikacji aktualizację pobierasz ręcznie ze strony GitHub – ModelVault powie Ci, gdy pojawi się nowa wersja.')}</p>` : ''}`
+      : `<p class="hint">${T('{0} Nowe wersje znajdziesz na GitHubie w zakładce Releases.', { 0: (v.portable ? T('To wersja przenośna (ZIP) – aktualizacje automatyczne działają w wersji instalowanej.') : T('Aktualizacje automatyczne działają w zainstalowanej wersji (Windows, Linux AppImage).')) })}</p>`}`;
   body.querySelector('#abOnb').onclick = () => { $('#modalBack').hidden = true; $('#modal').innerHTML = ''; openOnboarding(); };
   const a = body.querySelector('#upAuto'); if (a) a.onchange = (e) => { S.updates.auto = e.target.checked; saveSettings(); };
-  const n = body.querySelector('#upNow'); if (n) n.onclick = async () => { body.querySelector('#upMsg').textContent = 'Sprawdzam…'; await safe(() => api.updateCheck()); setTimeout(() => { const m = body.querySelector('#upMsg'); if (m) m.textContent = updateState && updateState.state === 'available' ? T('Dostępna {0}', { 0: (updateState.version) }) : updateState && updateState.state === 'none' ? T('Masz najnowszą wersję') : ''; }, 2500); };
+  const n = body.querySelector('#upNow'); if (n) n.onclick = async () => { body.querySelector('#upMsg').textContent = T('Sprawdzam…'); await safe(() => api.updateCheck()); setTimeout(() => { const m = body.querySelector('#upMsg'); if (m) m.textContent = updateState && updateState.state === 'available' ? T('Dostępna {0}', { 0: (updateState.version) }) : updateState && updateState.state === 'none' ? T('Masz najnowszą wersję') : ''; }, 2500); };
 }
 
 // ---------- kreator pierwszego uruchomienia ----------
@@ -2426,7 +2583,14 @@ function openOnboarding() {
       <div class="row"><input type="color" id="oCol" value="${esc(S.appearance.modelColor)}"><div class="presets">${presets.map((x) => `<button class="preset ${x === S.appearance.modelColor ? 'on' : ''}" data-c="${x}" style="background:${x}"></button>`).join('')}</div></div>
       <label class="check"><input type="checkbox" id="oFilCol" ${S.appearance.useFilamentColor ? 'checked' : ''}> ${T('Pokazuj model w kolorze przypisanego filamentu')}</label>
       <div class="label">${T('Kąt kamery na miniaturach')}</div>
-      <div class="seg" id="oPre">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => `<button data-p="${k}" class="${S.thumbs.preset === k ? 'on' : ''}">${v}</button>`).join('')}</div>`;
+      <div class="seg" id="oPre">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => `<button data-p="${k}" class="${S.thumbs.preset === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+      <div class="label">${T('Podgląd')}</div>
+      <div class="look-prev">${[['iso', T('Izometryczny')], ['front', T('Przód')], ['side', T('Bok')], ['top', T('Góra')]].map(([k, v]) => {
+        let url = '';
+        try { url = renderThumbnail(sampleModel(S.appearance.modelColor), 220, null, { dir: VIEW_PRESETS[k] }); } catch (e) { console.warn('preview', e); }
+        return `<button class="lp-card ${S.thumbs.preset === k ? 'on' : ''}" data-p="${k}" title="${esc(v)}">${url ? `<img src="${url}" alt="">` : ''}<span>${esc(v)}</span></button>`;
+      }).join('')}</div>
+      <p class="hint">${T('Tak będą wyglądać miniatury modeli w bibliotece. Kliknij podgląd, aby wybrać kąt kamery.')}</p>`;
     },
     extras: () => `<h2>${T('Automatyzacje (opcjonalnie)')}</h2>
       <div class="onb-opt"><label class="check"><input type="checkbox" id="oInbox" ${S.inbox.enabled ? 'checked' : ''}> <b>${T('Zbieraj nowe modele z folderu Pobrane')}</b></label>
@@ -2495,7 +2659,11 @@ function openOnboarding() {
       $('#oCol').onchange = (e) => setC(e.target.value);
       el.querySelectorAll('.preset').forEach((b) => b.onclick = () => setC(b.dataset.c));
       $('#oFilCol').onchange = (e) => { S.appearance.useFilamentColor = e.target.checked; };
-      el.querySelectorAll('#oPre [data-p]').forEach((b) => b.onclick = () => { S.thumbs.preset = b.dataset.p; draw(); });
+      el.querySelectorAll('#oPre [data-p], .look-prev [data-p]').forEach((b) => b.onclick = () => { S.thumbs.preset = b.dataset.p; draw(); });
+      $('#oCol').oninput = (e) => { // podgląd koloru na żywo podczas wybierania w próbniku
+        S.appearance.modelColor = e.target.value;
+        el.querySelectorAll('.look-prev img').forEach((img, i) => { try { img.src = renderThumbnail(sampleModel(e.target.value), 220, null, { dir: VIEW_PRESETS[['iso', 'front', 'side', 'top'][i]] }); } catch {} });
+      };
     },
     extras: () => {
       $('#oInbox').onchange = (e) => { S.inbox.enabled = e.target.checked; if (e.target.checked) S.inbox.enabledAt = Date.now(); };
@@ -2719,11 +2887,26 @@ function renderDetail() {
 function urlFromText(t) { const m = String(t || '').match(/https?:\/\/[^\s<>"']+/i); return m ? m[0] : ''; }
 function perSlotFromSlicer(d) { return d.parts.every((p) => p.gramsSrc && p.gramsSrc !== 'szacunek' && p.gramsSrc !== 'ręcznie' && !String(p.gramsSrc).includes('|split')); }
 function srcTxt(x) { if (!x) return ''; if (x === 'ręcznie') return T('wpisane ręcznie'); if (x === 'szacunek') return T('szacunek z objętości'); if (x === 'mieszane') return T('mieszane źródła'); if (x.endsWith('|split')) return T('z pliku {0}, podział z geometrii', { 0: x.slice(0, -6) }); return T('z pliku {0}', { 0: x }); }
+/** „Każdy obiekt w innym kolorze” – dla plików 3MF z kilkoma obiektami/częściami. */
+function splitToggleHtml(f) {
+  if (f.ext !== '3mf') return '';
+  const on = !!metaOf(f.rel).splitObjects;
+  const col = ls.get(colorsKey(f), null);
+  const n = col && col.objects;
+  if (!on && !(n > 1)) return '';
+  return `<label class="check split-obj" title="${T('Plik nie ma przypisanych różnych filamentów do obiektów – zaznacz, jeśli każdy obiekt drukujesz w innym kolorze.')}"><input type="checkbox" id="pSplit" ${on ? 'checked' : ''}> ${T('Każdy obiekt w innym kolorze')}${n > 1 ? ` <small>${T('obiekty w pliku: {0}', { 0: n })}</small>` : ''}</label>`;
+}
 function pricingSectionHtml(f) {
   const d = printData(f);
   const has = d.grams != null;
-  const r = has ? priceItems([{ parts: d.parts.map((p) => ({ grams: p.grams || 0, filament: p.filament })), minutes: d.minutes || 0, qty: 1, plates: d.plates }], P()) : null;
   const manual = metaOf(f.rel).print || {};
+  const copies = copiesOf(manual.copies);
+  const r = has ? priceItems([{ parts: d.parts.map((p) => ({ grams: (p.grams || 0) * copies, filament: p.filament })), minutes: (d.minutes || 0) * copies, qty: 1, plates: d.plates }], P()) : null;
+  const b = batchOf(f, copies);
+  const batchHtml = `<div class="prow batch"><span>${T('Sztuk na jednej płycie')}</span><input id="pCopies" class="field sm" type="number" min="1" step="1" value="${copies}">
+      ${b ? `<small class="${b.fits ? 'ok' : 'bad'}">${b.tooTall || !b.capacity ? T('nie mieści się na płycie') : T('max {0} szt. ({1} × {2}) na {3}', { 0: b.capacity, 1: b.cols, 2: b.rows, 3: printerTitle(b.printer) })}</small>` : ''}</div>
+    ${b && !b.fits && b.capacity > 0 ? `<div class="stockwarn">▦ ${esc(T('Ustawiono {0} szt., a na płycie zmieści się {1} – potrzebne płyty: {2}.', { 0: copies, 1: b.capacity, 2: b.platesNeeded }))}</div>` : ''}
+    ${copies > 1 && has ? `<div class="phint">${esc(T('Partia {0} szt.: {1} · {2} · {3} za sztukę', { 0: copies, 1: fmtNum(r.grams, 0) + ' g', 2: fmtDuration(r.minutes), 3: fmtMoney((P().margin > 0 || P().roundTo > 0 ? r.price : r.cost) / copies, cur()) }))}</div>` : ''}`;
   const c = cur();
   let slotsHtml;
   if (!d.multi) {
@@ -2748,14 +2931,17 @@ function pricingSectionHtml(f) {
   }
   const hint = [d.gramsSrc && T('gramy: {0}', { 0: srcTxt(d.gramsSrc) }), d.minutesSrc && T('czas: {0}', { 0: srcTxt(d.minutesSrc) })].filter(Boolean).join(' · ');
   const est = d.gramsSrc === 'szacunek' || d.gramsSrc === 'mieszane';
-  const stockWarn = has ? stockWarnings(d.parts.map((p) => ({ filament: p.filament, grams: p.grams || 0 }))) : '';
+  const needParts = has ? d.parts.map((p) => ({ filament: p.filament, grams: (p.grams || 0) * copiesOf((metaOf(f.rel).print || {}).copies) })) : [];
+  const stockWarn = has ? stockWarnings(needParts) + whereList(needParts) : '';
   const platesHtml = d.plates > 1 ? `<div class="plates-box"><div class="mc-head"><span>${T('{0} płyty w pliku', { 0: (d.plates) })}</span><small>${T('każda płyta = osobny wydruk')}</small></div>
       ${d.plateList.map((pl) => `<div class="plate-row ${plateTooBig(f, pl) ? 'big' : ''}" data-plate="${pl.index}" ${plateTooBig(f, pl) ? `title="${T('Ta płyta nie mieści się na żadnej z Twoich drukarek')}"` : ''}><b>${T('Płyta {0}', { 0: (pl.id) })}</b><span>${fmtNum(pl.x, 0)} × ${fmtNum(pl.y, 0)} × ${fmtNum(pl.z, 0)} mm</span><span>${pl.grams != null ? fmtNum(pl.grams, 1) + ' g' : fmtNum(pl.volume, 1) + ' cm³'}</span><span>${pl.minutes != null ? fmtDuration(pl.minutes) : ''}</span></div>`).join('')}</div>` : '';
   return `<div class="label">${T('Wycena')} <button class="linkbtn" id="pSet">${T('ustawienia')}</button></div>
     <div class="pricebox">
       ${platesHtml}
+      ${splitToggleHtml(f)}
       ${slotsHtml}
       ${hint ? `<div class="phint ${est ? 'est' : ''}">${esc(hint)}${d.gramsSrc === 'szacunek' ? T(' — dla dokładnej wyceny potnij model w slicerze') : ''}</div>` : ''}
+      ${batchHtml}
       ${stockWarn}
       ${has ? breakdownHtml(r) + `<div class="phint">${T('jako osobne zamówienie (z czasem na kontakt i pakowanie)')}</div>`
         : `<div class="phint">${(ls.get(statsKey(f), null) || {}).failed ? T('Nie udało się odczytać modelu, więc nie policzę objętości. Wpisz gramy i czas ze slicera.') : f.viewable && f.ext !== 'gcode' ? T('Liczenie objętości…') : T('Brak danych — wpisz gramy i czas ze slicera.')}</div>`}
@@ -2773,6 +2959,19 @@ function bindPricingSection(f) {
   $('#pSet').onclick = () => openSettings('pricing');
   document.querySelectorAll('#detailBody .plate-row').forEach((row) => row.onclick = () => { const k = +row.dataset.plate; setPlateView(viewPlate === k ? null : k); });
   $('#pAdd').onclick = () => addToOrder([rel]);
+  const sp = $('#pSplit');
+  if (sp) sp.onchange = async () => {
+    const print = { ...(metaOf(rel).print || {}) }; delete print.slots; delete print.filamentId; // przypisania szpul zależą od podziału
+    await setMeta(rel, { splitObjects: sp.checked || null, print });
+    thumbs.delete(rel);
+    viewer.currentRel = null;
+    renderDetail();
+    await ensureAnalysis(f); renderDetail(); refreshCardFlags(rel);
+    if (st.special === 'order') renderOrder();
+    requestThumb(rel, true, true);
+  };
+  const pc = $('#pCopies');
+  if (pc) { pc.onchange = async () => { await setPrintMeta(rel, { copies: copiesOf(pc.value) > 1 ? copiesOf(pc.value) : null }); after(); if (viewer.currentRel === f.rel + f.mtime) applyBatchView(f); }; pc.onkeydown = (e) => { if (e.key === 'Enter') pc.dispatchEvent(new Event('change')); }; }
   document.querySelectorAll('#detailBody select[data-slot]').forEach((sel) => sel.onchange = async () => {
     const i = +sel.dataset.slot, v = sel.value || null;
     const d = printData(f);
@@ -2834,13 +3033,13 @@ async function loadPreview(f) {
     const buf = await api.readFile(f.rel);
     if (token !== viewToken) return;
     await new Promise((r) => setTimeout(r, 16));
-    const parsed = parseModel(f.ext, buf);
+    const parsed = parseModel(f.ext, buf, parseOpts(f));
     if (token !== viewToken) return;
     const hadColors = ls.get(colorsKey(f), undefined) !== undefined && !!(ls.get(statsKey(f), null) || parsed.isGcode);
     try { storeParsedAnalysis(f, parsed); } catch (e) { console.warn(e); }
     viewer.show(parsed);
     viewer.setSlotColors(slotColors(f));
-    applyBuildVolume(f);
+    applyBatchView(f);
     if (parsed.warnings && parsed.warnings.length) toast(parsed.warnings.join(' '), true);
     viewPlate = null;
     const vp = $('#vPlate');
@@ -2861,6 +3060,16 @@ async function loadPreview(f) {
 }
 
 let viewPlate = null;
+/** Partia w podglądzie 3D: przy kilku sztukach na płycie pokazuje ich rozmieszczenie na stole drukarki. */
+function applyBatchView(f) {
+  if (!viewer || !viewer.holder) return;
+  const copies = copiesOf((metaOf(f.rel).print || {}).copies);
+  const stt = fileStats(f);
+  const b = copies > 1 && stt && !(stt.plates && stt.plates.length > 1) ? batchOf(f, copies) : null;
+  if (!b || !b.capacity) { viewer.clearBatch(); applyBuildVolume(f); return; }
+  viewer.setBuildVolume(null);
+  viewer.showBatch(plateLayout({ x: stt.x, y: stt.y, z: stt.z }, b.printer, P().arrangeGap ?? 5), b.printer, copies);
+}
 /** Pokazuje w podglądzie obrys obszaru roboczego drukarki (czerwony, gdy model się nie mieści). */
 function applyBuildVolume(f) {
   const fit = fitOf(f);
@@ -2886,11 +3095,60 @@ $('#vWire').onclick = (e) => { viewer.setWireframe(!viewer.wire); e.currentTarge
 $('#vTravel').onclick = (e) => { viewer.toggleTravel(); e.currentTarget.classList.toggle('on'); };
 
 // ---------- top bar ----------
+function libraryLoaded(r) {
+  lib = r; thumbs.clear(); sel.clear(); focused = null; st.folder = ''; st.special = 'all'; st.tag = null;
+  if (viewer) { viewer.clear(); viewer.currentRel = null; }
+  renderAll();
+  toast(T('Otwarto bibliotekę: {0}', { 0: lib.root }));
+}
 async function chooseLibrary() {
   const r = await safe(() => api.chooseLibrary());
-  if (r) { lib = r; thumbs.clear(); sel.clear(); focused = null; st.folder = ''; st.special = 'all'; st.tag = null; renderAll(); }
+  if (r) libraryLoaded(r);
+  return !!r;
 }
-$('#libPath').onclick = chooseLibrary;
+async function openRecentLibrary(p) {
+  const r = await safe(() => api.openLibrary(p));
+  if (r) libraryLoaded(r);
+  return !!r;
+}
+/** Menu pod przyciskiem ze ścieżką: ostatnie biblioteki, zmiana folderu, pokazanie w Eksploratorze. */
+async function libraryMenu(x, y) {
+  const recent = (await safe(() => api.recentLibraries())) || [];
+  const others = recent.filter((r) => !r.current && r.exists);
+  const items = [{ label: T('Zmień folder biblioteki…'), action: chooseLibrary }];
+  if (lib) items.push({ label: T('Pokaż w Eksploratorze'), action: () => api.openRoot() });
+  if (others.length) {
+    items.push('-');
+    for (const r of others.slice(0, 6)) items.push({ label: r.name, hint: r.path, action: () => openRecentLibrary(r.path) });
+  }
+  items.push('-', { label: T('Ustawienia biblioteki…'), action: () => openSettings('library') });
+  ctxMenu(x, y, items);
+}
+$('#libPath').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); libraryMenu(r.left, r.bottom + 4); };
+
+function tabLibrary(body) {
+  const draw = async () => {
+    const recent = (await safe(() => api.recentLibraries())) || [];
+    const others = recent.filter((r) => !r.current);
+    body.innerHTML = `
+      <div class="label" style="margin-top:0">${T('Bieżąca biblioteka')}</div>
+      <div class="lib-cur">
+        <div class="lib-path">${lib ? esc(lib.root) : `<span class="muted">${T('Nie wybrano folderu')}</span>`}</div>
+        ${lib ? `<div class="lib-stats">${T('{0} modeli · {1} folderów', { 0: lib.files.length, 1: (lib.folders || []).length })}</div>` : ''}
+        <div class="row"><button class="btn primary" id="lbChange">${T('Zmień folder…')}</button>${lib ? `<button class="btn" id="lbReveal">${T('Pokaż w Eksploratorze')}</button><button class="btn" id="lbReload">${T('Odśwież')}</button>` : ''}</div>
+      </div>
+      ${others.length ? `<div class="label">${T('Ostatnio używane')}</div>
+      <div class="lib-recent">${others.map((r) => `<div class="lr-row ${r.exists ? '' : 'missing'}"><div><b>${esc(r.name)}</b><small>${esc(r.path)}${r.exists ? '' : ' · ' + T('folder nie istnieje')}</small></div>
+        ${r.exists ? `<button class="btn small" data-open="${esc(r.path)}">${T('Otwórz')}</button>` : ''}<button class="icon-btn" data-forget="${esc(r.path)}" title="${T('Usuń z listy')}">✕</button></div>`).join('')}</div>` : ''}
+      <p class="hint">${T('Biblioteka to zwykły folder na dysku – podfoldery są kategoriami. Tagi, notatki, kolekcje i ustawienia wydruku są zapisane w pliku .modelvault.json w tym folderze, więc po powrocie do biblioteki wszystko na Ciebie czeka. Filamenty, zamówienia i klienci są wspólne dla wszystkich bibliotek.')}</p>`;
+    body.querySelector('#lbChange').onclick = async () => { if (await chooseLibrary()) draw(); };
+    const rv = body.querySelector('#lbReveal'); if (rv) rv.onclick = () => api.openRoot();
+    const rl = body.querySelector('#lbReload'); if (rl) rl.onclick = async () => { await reload(); draw(); toast(T('Odświeżono bibliotekę')); };
+    body.querySelectorAll('[data-open]').forEach((b) => b.onclick = async () => { if (await openRecentLibrary(b.dataset.open)) draw(); });
+    body.querySelectorAll('[data-forget]').forEach((b) => b.onclick = async () => { await safe(() => api.forgetLibrary(b.dataset.forget)); draw(); });
+  };
+  draw();
+}
 let searchT = null;
 $('#search').oninput = (e) => { clearTimeout(searchT); searchT = setTimeout(() => { st.search = e.target.value; renderGrid(); }, 120); };
 $('#format').value = st.format;

@@ -184,3 +184,43 @@ test('checkStl nie modyfikuje poprawnego bufora', () => {
   const b = binStl(CUBE);
   assert.equal(checkStl(b), b);
 });
+
+// ---------- kolory po obiektach (plik bez przypisanych filamentów) ----------
+test('3MF z dwoma obiektami bez kolorów: domyślnie jeden kolor, po włączeniu „po obiektach” – osobny kolor na obiekt', () => {
+  const cube = (ox) => [[ox, 0, 0], [ox + 10, 0, 0], [ox + 10, 10, 0], [ox, 10, 0], [ox, 0, 10], [ox + 10, 0, 10], [ox + 10, 10, 10], [ox, 10, 10]];
+  const F = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+  const mesh = (v) => `<mesh><vertices>${v.map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('')}</vertices><triangles>${F.map(([a, b, c]) => `<triangle v1="${a}" v2="${b}" v3="${c}"/>`).join('')}</triangles></mesh>`;
+  // a) zwykły 3MF: dwa obiekty na stole, nazwy w atrybutach
+  const core = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
+    <object id="1" type="model" name="Wyspa">${mesh(cube(0))}</object><object id="2" type="model" name="Napis">${mesh(cube(20))}</object></resources>
+    <build><item objectid="1"/><item objectid="2"/></build></model>`;
+  const a = parse3MFColors(zip({ '3D/3dmodel.model': core }));
+  assert.equal(a.slots.length, 1);
+  assert.equal(a.objects, 2);
+  const a2 = parse3MFColors(zip({ '3D/3dmodel.model': core }), { byObject: true });
+  assert.deepEqual(a2.slots.map((s) => s.name), ['Wyspa', 'Napis']);
+  assert.ok(Math.abs(a2.slots[0].vol - 1000) < 1e-6 && Math.abs(a2.slots[1].vol - 1000) < 1e-6);
+  // b) projekt Bambu: jeden obiekt z dwiema częściami, obie na filamencie 1, plik pocięty
+  const sub = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
+    <object id="1" type="model">${mesh(cube(0))}</object><object id="2" type="model">${mesh(cube(20))}</object></resources><build/></model>`;
+  const root = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><resources>
+    <object id="5" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="1"/><component p:path="/3D/Objects/object_1.model" objectid="2"/></components></object></resources>
+    <build><item objectid="5"/></build></model>`;
+  const settings = `<?xml version="1.0"?><config><object id="5"><metadata key="name" value="Silhouette_Island"/><metadata key="extruder" value="1"/>
+    <part id="1" subtype="normal_part"><metadata key="name" value="island"/><metadata key="extruder" value="1"/></part>
+    <part id="2" subtype="normal_part"><metadata key="name" value="outline"/><metadata key="extruder" value="1"/></part></object></config>`;
+  const slice = `<?xml version="1.0"?><config><plate><metadata key="index" value="1"/><metadata key="prediction" value="3240"/><metadata key="weight" value="11"/>
+    <filament id="1" type="PLA" color="#FFFFFF" used_m="3.6" used_g="11"/></plate></config>`;
+  const files = { '3D/3dmodel.model': root, '3D/Objects/object_1.model': sub, 'Metadata/model_settings.config': settings, 'Metadata/slice_info.config': slice, 'Metadata/project_settings.config': JSON.stringify({ filament_colour: ['#FFFFFF'] }) };
+  const b = parse3MFColors(zip(files));
+  assert.equal(b.slots.length, 1, 'bez podziału: jeden filament, jak w pliku');
+  assert.equal(b.objects, 2);
+  const b2 = parse3MFColors(zip(files), { byObject: true });
+  assert.deepEqual(b2.slots.map((s) => s.name), ['island', 'outline']);
+  assert.deepEqual(b2.slice.perSlotGrams, [null, null], 'gramy ze slicera dzielone potem wg geometrii');
+  assert.ok(!b2.slots.some((s) => /podpory/.test(s.name)), 'bez fałszywego slotu „podpory/wieża”');
+  // parseModel przekazuje opcję dalej
+  const p = parseModel('3mf', zip(files), { byObject: true });
+  assert.equal(p.slots.length, 2);
+  assert.equal(p.info.objects, 2);
+});

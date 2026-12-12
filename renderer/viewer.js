@@ -125,10 +125,10 @@ export function sanitizeObject(object) {
 }
 
 /** Zwraca { object, zUp, isGcode, slots:[{name, hex, ...}], info, warnings } */
-export function parseModel(ext, buffer) {
+export function parseModel(ext, buffer, opts = {}) {
   if (!buffer || buffer.byteLength === 0) throw fail('Plik jest pusty (0 bajtów).');
   let parsed;
-  try { parsed = parseRaw(ext, buffer); } catch (e) {
+  try { parsed = parseRaw(ext, buffer, opts); } catch (e) {
     if (e.userFacing) throw e;
     if (e instanceof RangeError && /allocation/i.test(e.message)) throw fail('Plik jest uszkodzony: deklaruje nierealnie dużo danych.');
     throw fail('Plik jest uszkodzony lub ma nieobsługiwaną strukturę ({0}).', { 0: e.message.replace(/^THREE\.\w+:\s*/, '').slice(0, 120) });
@@ -143,7 +143,7 @@ export function parseModel(ext, buffer) {
   return parsed;
 }
 
-function parseRaw(ext, buffer) {
+function parseRaw(ext, buffer, opts = {}) {
   switch (ext) {
     case 'stl': {
       const geo = new STLLoader().parse(checkStl(buffer));
@@ -166,12 +166,12 @@ function parseRaw(ext, buffer) {
     case '3mf': {
       const sig = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
       if (sig[0] !== 0x50 || sig[1] !== 0x4b) throw fail('To nie jest prawidłowy plik 3MF (archiwum ZIP) albo plik jest uszkodzony.');
-      const mc = parse3MFColors(buffer);
+      const mc = parse3MFColors(buffer, opts);
       if (mc) {
         const g = new THREE.Group();
         for (const ch of mc.chunks) { if (!ch.positions.length) continue; const m = meshPerSlot(ch.slot, ch.positions); m.userData.plate = ch.plate; g.add(m); }
         if (!g.children.length) throw fail('Plik nie zawiera żadnej geometrii.');
-        return { needPlates: true, object: g, zUp: true, slots: mc.slots, info: { slice: mc.slice }, platesFromFile: mc.plateCount > 1 ? mc.plateIds : null };
+        return { needPlates: true, object: g, zUp: true, slots: mc.slots, info: { slice: mc.slice, objects: mc.objects }, platesFromFile: mc.plateCount > 1 ? mc.plateIds : null };
       }
       let obj;
       try { obj = new ThreeMFLoader().parse(buffer); } catch { throw fail('Plik 3MF nie zawiera modelu 3D, który da się odczytać (uszkodzone lub niepełne archiwum).'); }
@@ -394,6 +394,32 @@ function fitCamera(camera, holder, controls, spec = null) {
   return r;
 }
 
+// ---------- przykładowy model: logo ModelVault w 3D ----------
+/**
+ * Logo aplikacji jako wydruk: 9 warstw (krążków z zaokrąglonym brzegiem) układających się w sześciokąt –
+ * z przodu wygląda jak ikona, z góry jak koncentryczne pierścienie. Średnica 40 mm.
+ */
+export function sampleModel(hex = MODEL_COLOR) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(hex), roughness: 0.55, metalness: 0.05 });
+  const widths = [0.55, 0.67, 0.79, 0.91, 1, 0.91, 0.79, 0.67, 0.55]; // jak paski na ikonie
+  const D = 40, pitch = 4, h = 2.2;
+  widths.forEach((w, i) => {
+    const R = (D * w) / 2, r = h / 2;
+    const pts = [new THREE.Vector2(0, -r)];
+    for (let k = 0; k <= 12; k++) { const a = -Math.PI / 2 + (Math.PI * k) / 12; pts.push(new THREE.Vector2(R - r + Math.cos(a) * r, Math.sin(a) * r)); }
+    pts.push(new THREE.Vector2(0, r));
+    const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), mat);
+    m.position.y = (widths.length - 1 - i) * pitch + r;
+    g.add(m);
+  });
+  // cienki rdzeń łączący warstwy, żeby model był jedną bryłą (jak prawdziwy wydruk)
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(D * 0.14, D * 0.14, (widths.length - 1) * pitch + h, 48), mat);
+  core.position.y = ((widths.length - 1) * pitch + h) / 2;
+  g.add(core);
+  return { object: g, zUp: false, slots: [{ key: 's0', name: '', hex: null }] };
+}
+
 // ---------- miniatury (jeden współdzielony renderer) ----------
 let thumbR = null;
 export function renderThumbnail(parsed, size = 320, colors = null, viewSpec = null) {
@@ -455,6 +481,50 @@ export class Viewer {
     }
     if (this.grid) { this.scene.remove(this.grid); this.grid.geometry.dispose(); this.grid = null; }
     this.setBuildVolume(null);
+    this.clearBatch();
+  }
+  /** Podgląd partii: kopie modelu rozmieszczone na stole wg layout ({x, y, rot} w mm od rogu); nadmiar na kolejnych (czerwonych) płytach. */
+  showBatch(layout, bed, copies) {
+    this.clearBatch();
+    if (!this.holder || !layout || !layout.length || copies <= 1) return;
+    const g = new THREE.Group();
+    const cap = layout.length, n = Math.min(copies, 600), plates = Math.ceil(n / cap), pitch = bed.x + 30;
+    this._batchMats = [];
+    const red = new THREE.MeshStandardMaterial({ color: 0xe5484d, roughness: 0.6, metalness: 0.05, side: THREE.DoubleSide });
+    this._batchMats.push(red);
+    for (let i = 0; i < n; i++) {
+      const p = layout[i % cap], k = Math.floor(i / cap);
+      const c = this.holder.clone();
+      c.visible = true;
+      c.rotation.y = p.rot ? Math.PI / 2 : 0;
+      c.position.set(p.x - bed.x / 2 + k * pitch, 0, p.y - bed.y / 2);
+      if (k > 0) c.traverse((o) => { if (o.isMesh) o.material = red; });
+      g.add(c);
+    }
+    for (let k = 0; k < plates; k++) {
+      const ok = k === 0;
+      const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(bed.x, bed.z, bed.y)), new THREE.LineBasicMaterial({ color: ok ? 0x6aa7ff : 0xe5484d, transparent: true, opacity: ok ? 0.5 : 0.9 }));
+      box.position.set(k * pitch, bed.z / 2, 0);
+      box.userData.batchFrame = true;
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(bed.x, bed.y), new THREE.MeshBasicMaterial({ color: ok ? 0x6aa7ff : 0xe5484d, transparent: true, opacity: 0.06, side: THREE.DoubleSide }));
+      plate.rotation.x = -Math.PI / 2; plate.position.set(k * pitch, 0.02, 0);
+      plate.userData.batchFrame = true;
+      g.add(box, plate);
+    }
+    this.holder.visible = false;
+    this.batch = g;
+    this.scene.add(g);
+    if (this.grid) this.grid.visible = false;
+    fitCamera(this.camera, g, this.controls);
+  }
+  clearBatch() {
+    if (!this.batch) return;
+    this.scene.remove(this.batch);
+    this.batch.traverse((o) => { if (o.userData.batchFrame) { o.geometry.dispose(); o.material.dispose(); } });
+    (this._batchMats || []).forEach((m) => m.dispose());
+    this.batch = null;
+    if (this.holder) { this.holder.visible = true; fitCamera(this.camera, this.holder, this.controls); }
+    if (this.grid) this.grid.visible = true;
   }
   /** Obrys obszaru roboczego {x, y, z} (mm) wyśrodkowany pod widocznym modelem; ok=false → czerwony. */
   setBuildVolume(bed, ok = true, rotated = false) {
@@ -491,7 +561,7 @@ export class Viewer {
       if ((o.isMesh && !o.material.vertexColors) || ((o.isLine || o.isLineSegments) && !o.userData.travel)) o.material.color.copy(c);
     });
   }
-  resetView() { if (this.holder) fitCamera(this.camera, this.holder, this.controls); }
+  resetView() { const t = this.batch || this.holder; if (t) fitCamera(this.camera, t, this.controls); }
   showPlate(k) {
     if (!this.holder) return;
     this.holder.traverse((o) => { if (o.isMesh) { const hide = k != null && (o.userData.plate || 0) !== k; o.visible = !hide; o.userData.hiddenPlate = hide; } });
