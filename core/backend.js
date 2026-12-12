@@ -119,6 +119,7 @@ function createBackend(host) {
       lowThreshold: 150,          // g – ostrzeżenie o kończącej się szpuli
       onModelPrinted: true,       // odejmuj filament po oznaczeniu modelu jako „wydrukowane”
       onOrderStatus: 'printing',  // 'printing' | 'done' | 'off' – kiedy odejmować dla zamówień
+    locationLevels: [],         // układ magazynu zdefiniowany przez użytkownika, np. [{id,name:'Szafa'},{id,name:'Półka'}]
     },
     orders: [],
     stockLog: [],

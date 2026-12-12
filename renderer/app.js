@@ -1008,6 +1008,7 @@ function renderOrder() {
       <tfoot><tr><td></td><td>${T('Razem')}</td><td></td><td class="r">${fmtNum(r.grams, 0)} g</td><td class="r">${fmtDuration(r.minutes)}</td><td class="r">${r.prints}</td><td class="r">${fmtNum(lines.reduce((a, l) => a + (l.missing ? 0 : l.pieces), 0), 0)}</td><td class="r">${fmtMoney(r.filament, c)}</td><td></td></tr></tfoot>
     </table>
     ${stockWarnings(r.byFil.map((b) => ({ filament: b.filament, grams: b.grams })))}
+    ${whereList(r.byFil.map((b) => ({ filament: b.filament, grams: b.grams })))}
     ${fitWarnings(lines)}
     <div class="legend"><span class="src">⚙</span> ${T('dane ze slicera (G-code / 3MF) ·')} <span class="src est">~</span> ${T('szacunek z objętości modelu · puste pole = wartość automatyczna, wpisz liczbę, aby nadpisać')}</div>
     <div class="summary">
@@ -1222,22 +1223,129 @@ async function setStatus(rels, status) {
   renderSidebar(); renderGrid(); renderDetail();
 }
 
+// ---------- miejsce szpul w magazynie (poziomy definiuje użytkownik) ----------
+/** Poziomy układu magazynu, np. Szafa → Regał → Pozycja albo Komoda → Szuflada. */
+function locLevels() {
+  if (!Array.isArray(S.stock.locationLevels)) S.stock.locationLevels = [];
+  return S.stock.locationLevels;
+}
+const LOC_PRESETS = () => [
+  [T('Szafa'), T('Regał'), T('Pozycja')],
+  [T('Komoda'), T('Szuflada')],
+  [T('Regał'), T('Półka')],
+  [T('Pudełko')],
+];
+const locId = () => 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+/** „Szafa 1 · Regał 3 · Pozycja 5” – tylko wypełnione poziomy, w kolejności układu. */
+function locText(fl) {
+  const loc = (fl && fl.location) || {};
+  return locLevels().filter((l) => String(loc[l.id] || '').trim()).map((l) => `${l.name} ${String(loc[l.id]).trim()}`).join(' · ');
+}
+/** Wartości już użyte na danym poziomie – podpowiedzi przy wpisywaniu. */
+function locValues(levelId) {
+  const set = new Set();
+  for (const fl of S.filaments) { const v = fl.location && String(fl.location[levelId] || '').trim(); if (v) set.add(v); }
+  return [...set].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+function setLevels(names) {
+  S.stock.locationLevels = names.map((name) => ({ id: locId(), name }));
+  saveSettings();
+}
+function locationModal(fl) {
+  const levels = locLevels();
+  if (!levels.length) return toast(T('Najpierw ustaw układ magazynu (poniżej szpul)'), true);
+  const loc = fl.location || {};
+  return modal(`<h3>${T('Gdzie leży: {0}', { 0: esc(filLabel(fl)) })}</h3>
+    <div class="loc-form">${levels.map((l, i) => `<label class="fld-col"><span>${esc(l.name)}</span><input class="field" data-lv="${esc(l.id)}" list="locDl${i}" value="${esc(loc[l.id] || '')}" spellcheck="false" maxlength="40"><datalist id="locDl${i}">${locValues(l.id).map((v) => `<option value="${esc(v)}">`).join('')}</datalist></label>`).join('')}</div>
+    <div class="btns"><button class="btn" id="lcClear">${T('Wyczyść')}</button><span style="flex:1"></span><button class="btn" id="mNo">${T('Anuluj')}</button><button class="btn primary" id="mOk">${T('Zapisz')}</button></div>`, (box, close) => {
+    const inputs = [...box.querySelectorAll('[data-lv]')];
+    inputs[0].focus(); inputs[0].select();
+    const save = () => {
+      const next = {};
+      for (const i of inputs) { const v = i.value.trim(); if (v) next[i.dataset.lv] = v; }
+      if (Object.keys(next).length) fl.location = next; else delete fl.location;
+      saveSettings(); close(true); renderStock();
+    };
+    inputs.forEach((i, k) => { i.onkeydown = (e) => { if (e.key === 'Enter') { if (k < inputs.length - 1) inputs[k + 1].focus(); else save(); } }; });
+    box.querySelector('#lcClear').onclick = () => inputs.forEach((i) => { i.value = ''; });
+    box.querySelector('#mNo').onclick = () => close(false);
+    box.querySelector('#mOk').onclick = save;
+  });
+}
+/** Edytor układu magazynu: nazwy poziomów, kolejność, dodawanie i usuwanie. */
+function locLayoutHtml() {
+  const levels = locLevels();
+  return `<div class="stock-settings loc-layout">
+    <div class="label" style="margin-top:6px">${T('Układ magazynu')}</div>
+    <p class="hint" style="margin-top:0">${T('Nazwij poziomy tak, jak trzymasz filament – np. Szafa → Regał → Pozycja albo Komoda → Szuflada. Potem przy każdej szpuli wpiszesz numery lub nazwy w przycisku „Miejsce…”.')}</p>
+    ${levels.length ? `<div class="loc-levels">${levels.map((l, i) => `<div class="loc-lv" data-i="${i}">
+        <span class="loc-n">${i + 1}.</span><input class="field" data-name value="${esc(l.name)}" maxlength="24" spellcheck="false">
+        <button class="icon-btn" data-up title="${T('Wyżej')}" ${i ? '' : 'disabled'}>↑</button><button class="icon-btn" data-down title="${T('Niżej')}" ${i < levels.length - 1 ? '' : 'disabled'}>↓</button><button class="icon-btn" data-del title="${T('Usuń poziom')}">✕</button>
+        ${i < levels.length - 1 ? '<span class="loc-arrow">→</span>' : ''}</div>`).join('')}</div>` : `<div class="loc-presets"><span class="hint" style="margin:0">${T('Gotowe układy:')}</span>${LOC_PRESETS().map((p, i) => `<button class="btn" data-preset="${i}">${esc(p.join(' → '))}</button>`).join('')}</div>`}
+    ${levels.length < 6 ? `<div class="loc-add"><input class="field" id="locNew" placeholder="${T('Nowy poziom, np. Półka')}" maxlength="24" spellcheck="false"><button class="btn" id="locAdd">${T('Dodaj poziom')}</button></div>` : ''}
+  </div>`;
+}
+function bindLocLayout(el) {
+  const levels = locLevels();
+  const redraw = () => { saveSettings(); renderStock(); };
+  el.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { setLevels(LOC_PRESETS()[+b.dataset.preset]); renderStock(); });
+  el.querySelectorAll('.loc-lv').forEach((row) => {
+    const i = +row.dataset.i;
+    row.querySelector('[data-name]').onchange = (e) => { const v = e.target.value.trim(); if (v) { levels[i].name = v; redraw(); } else e.target.value = levels[i].name; };
+    row.querySelector('[data-up]').onclick = () => { [levels[i - 1], levels[i]] = [levels[i], levels[i - 1]]; redraw(); };
+    row.querySelector('[data-down]').onclick = () => { [levels[i + 1], levels[i]] = [levels[i], levels[i + 1]]; redraw(); };
+    row.querySelector('[data-del]').onclick = async () => {
+      const used = S.filaments.filter((fl) => fl.location && fl.location[levels[i].id]).length;
+      if (used && !(await confirmModal(T('Usunąć poziom „{0}”?', { 0: levels[i].name }), esc(T('Liczba szpul, z których znikną wpisy tego poziomu: {0}', { 0: used }))))) return;
+      const id = levels[i].id;
+      levels.splice(i, 1);
+      for (const fl of S.filaments) if (fl.location) { delete fl.location[id]; if (!Object.keys(fl.location).length) delete fl.location; }
+      redraw();
+    };
+  });
+  const add = el.querySelector('#locAdd');
+  if (add) {
+    const inp = el.querySelector('#locNew');
+    const go = () => { const v = inp.value.trim(); if (!v) return inp.focus(); levels.push({ id: locId(), name: v }); redraw(); };
+    add.onclick = go;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  }
+}
+/** Lista „skąd wziąć” dla filamentów potrzebnych do wyceny / modelu. */
+function whereList(list) {
+  const seen = new Set(), rows = [];
+  for (const x of list) {
+    const fl = x.filament;
+    if (!fl || seen.has(fl.id) || !(x.grams > 0)) continue;
+    seen.add(fl.id);
+    const t = locText(fl);
+    if (t) rows.push(`<div>${swatch(fl)}${esc(filLabel(fl))} <span class="where-loc">📍 ${esc(t)}</span></div>`);
+  }
+  return rows.length ? `<div class="wherelist"><div class="label" style="margin:0 0 4px">${T('Skąd wziąć filament')}</div>${rows.join('')}</div>` : '';
+}
+let stockQuery = '';
 function renderStock() {
   const el = $('#stock');
   const c = cur();
   const value = S.filaments.reduce((a, fl) => a + (tracked(fl) ? Math.max(0, fl.remaining) / 1000 * fl.pricePerKg : 0), 0);
-  const cards = S.filaments.map((fl) => {
+  const q = stockQuery.trim().toLowerCase();
+  const shown = S.filaments.filter((fl) => !q || [fl.name, fl.color, fl.type, locText(fl)].join(' ').toLowerCase().includes(q));
+  const hasLevels = locLevels().length > 0;
+  const cards = shown.map((fl) => {
     const t = tracked(fl);
+    const lt = locText(fl);
+    const locLine = hasLevels ? `<div class="sp-loc ${lt ? '' : 'none'}" data-a="loc" title="${T('Zmień miejsce')}">📍 ${lt ? esc(lt) : T('miejsce nieustalone')}</div>` : '';
     const pct = t ? Math.max(0, Math.min(100, fl.remaining / (fl.spoolWeight || 1000) * 100)) : 0;
     const low = t && fl.remaining < S.stock.lowThreshold;
     return `<div class="spool ${low ? 'low' : ''}" data-id="${esc(fl.id)}">
       <div class="spool-top"><span class="disc" style="background:${esc(fl.hex || '#888')}"></span>
         <div><div class="sp-name">${esc(fl.name)}</div><div class="sp-sub">${esc(fl.color)} · ${esc(fl.type || '')} · ${fmtNum(fl.pricePerKg)} ${esc(c)}/kg</div></div></div>
+      ${locLine}
       ${t ? `<div class="bar"><i style="width:${pct}%"></i></div>
         <div class="sp-nums"><b>${fmtNum(fl.remaining, 0)} g</b><span>${T('z {0} g', { 0: fmtNum(fl.spoolWeight || 1000, 0) })} · ${fmtMoney(Math.max(0, fl.remaining) / 1000 * fl.pricePerKg, c)}</span></div>
         ${low ? `<div class="sp-low">${T('Kończy się — poniżej {0} g', { 0: (fmtNum(S.stock.lowThreshold, 0)) })}</div>` : ''}
-        <div class="sp-btns"><button class="btn" data-a="add">${T('+1 szpula')}</button><button class="btn" data-a="set">${T('Ustaw stan…')}</button><button class="icon-btn" data-a="untrack" title="${T('Przestań śledzić')}">✕</button></div>`
-      : `<div class="sp-untracked">${T('Stan nie jest śledzony')}</div><div class="sp-btns"><button class="btn primary" data-a="set">${T('Ustaw stan…')}</button><button class="btn" data-a="full">${T('Pełna szpula')}</button></div>`}
+        <div class="sp-btns"><button class="btn" data-a="add">${T('+1 szpula')}</button><button class="btn" data-a="set">${T('Ustaw stan…')}</button>${hasLevels ? `<button class="btn" data-a="loc">${T('Miejsce…')}</button>` : ''}<button class="icon-btn" data-a="untrack" title="${T('Przestań śledzić')}">✕</button></div>`
+      : `<div class="sp-untracked">${T('Stan nie jest śledzony')}</div><div class="sp-btns"><button class="btn primary" data-a="set">${T('Ustaw stan…')}</button><button class="btn" data-a="full">${T('Pełna szpula')}</button>${hasLevels ? `<button class="btn" data-a="loc">${T('Miejsce…')}</button>` : ''}</div>`}
     </div>`;
   }).join('');
   const logRows = S.stockLog.slice(0, 60).map((l) => `<tr class="${l.reverted ? 'reverted' : ''}">
@@ -1246,8 +1354,10 @@ function renderStock() {
       <td class="r">${l.reverted ? `<small>${T('cofnięte')}</small>` : `<button class="btn" data-undo="${esc(l.id)}">${T('Cofnij')}</button>`}</td></tr>`).join('');
   el.innerHTML = `
     <div class="order-head"><div class="vtitle">${T('Magazyn filamentów')}</div><span class="vsub">${T('wartość na stanie:')} <b>${fmtMoney(value, c)}</b></span><span style="flex:1"></span>
+      <input class="field st-search" id="stSearch" type="search" placeholder="${T('Szukaj: nazwa, kolor, miejsce…')}" value="${esc(stockQuery)}" spellcheck="false">
       <button class="btn" id="stEdit">${T('Edytuj filamenty…')}</button></div>
-    <div class="spools">${cards}</div>
+    <div class="spools">${cards || `<div class="muted-note">${T('Brak szpul pasujących do wyszukiwania.')}</div>`}</div>
+    ${locLayoutHtml()}
     <div class="stock-settings">
       <label class="check"><input type="checkbox" id="stModel" ${S.stock.onModelPrinted ? 'checked' : ''}> ${T('Odejmuj filament, gdy oznaczę model jako „Wydrukowane”')}</label>
       <label class="check">${T('Dla zamówień odejmuj filament przy statusie')}
@@ -1258,6 +1368,9 @@ function renderStock() {
     <div class="label">${T('Historia zużycia')}</div>
     ${logRows ? `<table class="otable log"><thead><tr><th>${T('Data')}</th><th>${T('Za co')}</th><th>${T('Filament')}</th><th></th></tr></thead><tbody>${logRows}</tbody></table>` : `<div class="muted-note">${T('Brak wpisów. Zużycie pojawi się po oznaczeniu modelu jako wydrukowany albo zmianie statusu zamówienia.')}</div>`}`;
   $('#stEdit').onclick = () => openSettings('filaments');
+  const sq = $('#stSearch');
+  sq.oninput = () => { stockQuery = sq.value; const pos = sq.selectionStart; renderStock(); const n = $('#stSearch'); n.focus(); n.setSelectionRange(pos, pos); };
+  bindLocLayout(el);
   $('#stModel').onchange = (e) => { S.stock.onModelPrinted = e.target.checked; saveSettings(); };
   $('#stOrder').onchange = (e) => { S.stock.onOrderStatus = e.target.value; saveSettings(); };
   $('#stLow').onchange = (e) => { S.stock.lowThreshold = Math.max(0, parseFloat(e.target.value) || 0); saveSettings(); updateStockCount(); renderStock(); };
@@ -1265,6 +1378,7 @@ function renderStock() {
     const fl = filamentById(card.dataset.id);
     card.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
       const a = b.dataset.a;
+      if (a === 'loc') return locationModal(fl);
       if (a === 'add') fl.remaining = Number(fl.remaining) + (fl.spoolWeight || 1000);
       if (a === 'full') fl.remaining = fl.spoolWeight || 1000;
       if (a === 'untrack') fl.remaining = null;
@@ -2831,7 +2945,8 @@ function pricingSectionHtml(f) {
   }
   const hint = [d.gramsSrc && T('gramy: {0}', { 0: srcTxt(d.gramsSrc) }), d.minutesSrc && T('czas: {0}', { 0: srcTxt(d.minutesSrc) })].filter(Boolean).join(' · ');
   const est = d.gramsSrc === 'szacunek' || d.gramsSrc === 'mieszane';
-  const stockWarn = has ? stockWarnings(d.parts.map((p) => ({ filament: p.filament, grams: (p.grams || 0) * copiesOf((metaOf(f.rel).print || {}).copies) }))) : '';
+  const needParts = has ? d.parts.map((p) => ({ filament: p.filament, grams: (p.grams || 0) * copiesOf((metaOf(f.rel).print || {}).copies) })) : [];
+  const stockWarn = has ? stockWarnings(needParts) + whereList(needParts) : '';
   const platesHtml = d.plates > 1 ? `<div class="plates-box"><div class="mc-head"><span>${T('{0} płyty w pliku', { 0: (d.plates) })}</span><small>${T('każda płyta = osobny wydruk')}</small></div>
       ${d.plateList.map((pl) => `<div class="plate-row ${plateTooBig(f, pl) ? 'big' : ''}" data-plate="${pl.index}" ${plateTooBig(f, pl) ? `title="${T('Ta płyta nie mieści się na żadnej z Twoich drukarek')}"` : ''}><b>${T('Płyta {0}', { 0: (pl.id) })}</b><span>${fmtNum(pl.x, 0)} × ${fmtNum(pl.y, 0)} × ${fmtNum(pl.z, 0)} mm</span><span>${pl.grams != null ? fmtNum(pl.grams, 1) + ' g' : fmtNum(pl.volume, 1) + ' cm³'}</span><span>${pl.minutes != null ? fmtDuration(pl.minutes) : ''}</span></div>`).join('')}</div>` : '';
   return `<div class="label">${T('Wycena')} <button class="linkbtn" id="pSet">${T('ustawienia')}</button></div>
