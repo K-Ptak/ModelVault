@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- Filament locations: name your own storage levels (e.g. Cabinet → Shelf unit → Slot, or Dresser → Drawer), set where each spool lies, search the stock by location, and see where to take the filament from in quotes and the model panel.
 - Batches: many pieces on one plate, with summed filament, time and cost, a bed capacity check, a one-click split and a 3D layout preview.
 - Builds for Linux (AppImage, .deb) and macOS (Apple Silicon and Intel) next to Windows.
 - Contributing guide, issue and pull request templates, branch strategy.

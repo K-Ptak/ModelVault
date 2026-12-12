@@ -734,3 +734,23 @@ body.wide-view .detail { display: none; }
 .lr-row b { display: block; font-size: 13px; }
 .lr-row small { display: block; color: var(--dim); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lr-row.missing { opacity: .55; }
+
+/* ---------- miejsce szpul w magazynie ---------- */
+.sp-loc { font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin: -4px 0 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-loc:hover { border-color: var(--accent); }
+.sp-loc.none { color: var(--dim); border-style: dashed; }
+.st-search { width: 240px; margin-right: 6px; }
+.loc-levels { display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: center; margin-bottom: 8px; }
+.loc-lv { display: flex; align-items: center; gap: 3px; }
+.loc-lv .field { width: 120px; padding: 4px 7px; }
+.loc-lv .icon-btn:disabled { opacity: .3; cursor: default; }
+.loc-n { color: var(--dim); font-size: 12px; }
+.loc-arrow { color: var(--dim); margin: 0 6px; }
+.loc-presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.loc-add { display: flex; gap: 6px; margin-bottom: 4px; }
+.loc-add .field { width: 220px; }
+.loc-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 10px; }
+.wherelist { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 12.5px; line-height: 1.9; }
+.where-loc { color: var(--accent); margin-left: 6px; }
+.loc-form .fld-col { display: block; margin-bottom: 10px; }
+.loc-form .fld-col span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
